@@ -168,3 +168,9 @@ The unit tests cover:
 - **Testing:** pytest tests use mocked yt-dlp and a mocked voice client.
 - **Security hygiene:** the token comes from an environment variable, is never logged, and is excluded from git along with `.env` and logs.
 - **Honest debugging:** live testing found intermittent YouTube HTTP 403 errors that command-line resolution tests did not catch. Detecting streams that end right after they start was added because of this.
+
+## Fixed: silent playback with davey 0.2.x
+
+On Dec 22, 2026, Bryz saw Musically's green speaking ring in 🎶︱worship but heard nothing. FFmpeg was decoding normal, non-silent audio: the SoundCloud tracks measured -17 dB and -29 dB mean volume. libopus 1.5.2 was loaded, and the bot was sending about 50 UDP voice packets per second.
+
+The cause was the voice encryption library. `davey` 0.2.x changed how DAVE encryption keys are installed, and discord.py 2.7.1 doesn't make the new calls. As a result, listeners can't decrypt the bot's audio (upstream issues Rapptz/discord.py#10549 and #10557). `requirements.txt` now pins `davey==0.1.7`.

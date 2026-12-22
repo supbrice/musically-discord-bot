@@ -2,3 +2,4 @@ discord.py[voice]==2.7.1
 yt-dlp==2026.12.12
 python-dotenv==1.2.4
 pytest==9.2.0
+davey==0.1.7  # pin <0.2: davey 0.2.x + discord.py 2.7.1 sends DAVE audio listeners cannot decrypt (silent playback)
