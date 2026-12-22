@@ -1,0 +1,40 @@
+# Musically Discord music bot - systemd unit TEMPLATE (LAB / PORTFOLIO)
+# Not installed or tested on a server yet.
+#
+# Install (as root, adjust paths/user):
+#   sudo useradd --system --home /opt/musically --shell /usr/sbin/nologin musically
+#   sudo cp -r discord-music-bot /opt/musically/app && sudo chown -R musically:musically /opt/musically
+#   sudo install -m 600 -o musically -g musically /dev/null /etc/musically.env
+#   # Put the token in /etc/musically.env with an editor (never echo it into shell history):
+#   #   DISCORD_MUSIC_BOT_TOKEN=...
+#   sudo cp deploy/musically.service /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now musically
+#   journalctl -u musically -f
+
+[Unit]
+Description=Musically Discord 24/7 music bot
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=musically
+Group=musically
+WorkingDirectory=/opt/musically/app
+# Non-secret settings (.env) are read by python-dotenv from WorkingDirectory.
+# The secret token lives outside the project directory:
+EnvironmentFile=/etc/musically.env
+ExecStart=/opt/musically/app/.venv/bin/python -m bot.main
+Restart=on-failure
+RestartSec=10
+# Give the bot time to leave the voice channel cleanly on stop
+TimeoutStopSec=20
+KillSignal=SIGINT
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/musically/app/music
+
+[Install]
+WantedBy=multi-user.target

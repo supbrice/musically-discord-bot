@@ -1,0 +1,226 @@
+"""Discord entry point: slash commands and 24/7 music voice channel."""
+
+from __future__ import annotations
+
+import logging
+import shutil
+import sys
+from typing import Optional
+
+import discord
+from discord import app_commands
+from discord.ext import commands
+
+from .config import Config, ConfigError, load_config
+from .player import MusicPlayer, PlayerError
+from .playlist import LocalPlaylist, MusicQueue, scan_music_dir
+
+log = logging.getLogger("musicbot")
+
+
+class MusicBot(commands.Bot):
+    def __init__(self, config: Config) -> None:
+        intents = discord.Intents.none()
+        intents.guilds = True
+        intents.voice_states = True
+        super().__init__(command_prefix=commands.when_mentioned, intents=intents)
+        self.config = config
+        local = LocalPlaylist(scan_music_dir(config.music_dir), shuffle=config.autoplay_shuffle)
+        self.queue = MusicQueue(local, autoplay=True)
+        self.player = MusicPlayer(
+            config,
+            self.queue,
+            connect=self._connect_voice,
+            notify=self._notify_text,
+        )
+        self._register_commands()
+
+    # ------------------------------------------------------------ voice helpers
+    async def _connect_voice(self) -> Optional[discord.VoiceClient]:
+        channel = self.get_channel(self.config.music_voice_channel_id)
+        if channel is None:
+            channel = await self.fetch_channel(self.config.music_voice_channel_id)
+        if not isinstance(channel, (discord.VoiceChannel, discord.StageChannel)):
+            raise RuntimeError(f"Channel {self.config.music_voice_channel_id} is not a voice channel")
+
+        existing = channel.guild.voice_client
+        if existing is not None:
+            if existing.is_connected() and existing.channel and existing.channel.id == channel.id:
+                return existing  # type: ignore[return-value]
+            if existing.is_connected():
+                await existing.move_to(channel)
+                return existing  # type: ignore[return-value]
+            await existing.disconnect(force=True)
+
+        vc = await channel.connect(reconnect=True, timeout=30.0, self_deaf=True)
+        if isinstance(channel, discord.StageChannel):
+            me = channel.guild.me
+            if me is not None and me.voice is not None and me.voice.suppress:
+                try:
+                    await me.edit(suppress=False)
+                except discord.HTTPException:
+                    log.warning("Joined a Stage channel but could not become a speaker")
+        return vc
+
+    async def _notify_text(self, message: str) -> None:
+        if not self.config.music_text_channel_id:
+            return
+        channel = self.get_channel(self.config.music_text_channel_id)
+        if channel is None:
+            try:
+                channel = await self.fetch_channel(self.config.music_text_channel_id)
+            except discord.HTTPException:
+                return
+        if isinstance(channel, discord.abc.Messageable):
+            try:
+                await channel.send(message)
+            except discord.HTTPException:
+                log.debug("Could not send notification", exc_info=True)
+
+    # ------------------------------------------------------------ lifecycle
+    async def setup_hook(self) -> None:
+        if self.config.guild_id:
+            guild = discord.Object(id=self.config.guild_id)
+            self.tree.copy_global_to(guild=guild)
+            synced = await self.tree.sync(guild=guild)
+            log.info("Synced %d slash commands to guild %s", len(synced), self.config.guild_id)
+        else:
+            synced = await self.tree.sync()
+            log.info("Synced %d global slash commands (may take up to an hour to appear)", len(synced))
+
+    async def on_ready(self) -> None:
+        log.info("Logged in as %s (id %s)", self.user, getattr(self.user, "id", "?"))
+        self.player.start()
+
+    async def close(self) -> None:
+        log.info("Shutting down")
+        await self.player.stop()
+        await super().close()
+
+    # ------------------------------------------------------------ commands
+    def _register_commands(self) -> None:
+        bot = self
+
+        @self.tree.command(name="play", description="Add a song to the queue (web link, search, or local file name)")
+        @app_commands.describe(query="A web link, a search, or a file name from the music folder")
+        async def play(interaction: discord.Interaction, query: str) -> None:
+            await interaction.response.defer(thinking=True)
+            try:
+                track, position = await bot.player.enqueue(
+                    query, requested_by=interaction.user.display_name
+                )
+            except PlayerError as exc:
+                await interaction.followup.send(f"❌ {exc}")
+                return
+            ahead = position - 1 + (1 if bot.player.current and not bot.player.current.is_autoplay else 0)
+            note = "" if ahead == 0 else f" ({ahead} requested song(s) ahead)"
+            await interaction.followup.send(f"➕ Queued **{track.display()}**{note}")
+
+        @self.tree.command(name="skip", description="Skip the current song")
+        async def skip(interaction: discord.Interaction) -> None:
+            skipped = bot.player.skip()
+            if skipped is None:
+                await interaction.response.send_message("Nothing is playing.")
+            else:
+                await interaction.response.send_message(f"⏭️ Skipped **{skipped.title}**")
+
+        @self.tree.command(name="queue", description="Show requested songs and player status")
+        async def queue(interaction: discord.Interaction) -> None:
+            lines = []
+            current = bot.player.now_playing()
+            if current:
+                label = "auto-play" if current.is_autoplay else f"requested by {current.requested_by or 'someone'}"
+                state = "⏸️ Paused" if bot.player.paused else "▶️ Now playing"
+                lines.append(f"{state}: **{current.display()}** ({label})")
+            items = bot.player.queue_snapshot()
+            if items:
+                lines.append("**Up next (requested):**")
+                for i, t in enumerate(items[:15], 1):
+                    lines.append(f"{i}. {t.display()} — {t.requested_by or 'someone'}")
+                if len(items) > 15:
+                    lines.append(f"…and {len(items) - 15} more")
+            else:
+                lines.append("No requested songs in the queue.")
+            status = bot.player.status()
+            lines.append(
+                f"Auto-play: {'on' if status['autoplay'] else 'off'} · local tracks: {status['local_tracks']} · state: {status['state']}"
+            )
+            await interaction.response.send_message("\n".join(lines))
+
+        @self.tree.command(name="pause", description="Pause playback")
+        async def pause(interaction: discord.Interaction) -> None:
+            msg = "⏸️ Paused." if bot.player.pause() else "Nothing is playing to pause."
+            await interaction.response.send_message(msg)
+
+        @self.tree.command(name="resume", description="Resume playback")
+        async def resume(interaction: discord.Interaction) -> None:
+            msg = "▶️ Resumed." if bot.player.resume() else "Playback is not paused."
+            await interaction.response.send_message(msg)
+
+        @self.tree.command(name="nowplaying", description="Show the current song")
+        async def nowplaying(interaction: discord.Interaction) -> None:
+            current = bot.player.now_playing()
+            if current is None:
+                await interaction.response.send_message("Nothing is playing right now.")
+                return
+            label = "auto-play" if current.is_autoplay else f"requested by {current.requested_by or 'someone'}"
+            paused = " (paused)" if bot.player.paused else ""
+            link = f" <{current.webpage_url}>" if current.webpage_url else ""
+            await interaction.response.send_message(f"🎶 **{current.display()}**{paused} — {label}{link}")
+
+        @self.tree.command(name="autoplay", description="Turn local 24/7 auto-play on or off")
+        @app_commands.describe(enabled="Leave empty to toggle")
+        async def autoplay(interaction: discord.Interaction, enabled: Optional[bool] = None) -> None:
+            state = bot.player.toggle_autoplay(enabled)
+            await interaction.response.send_message(
+                f"🔁 Local auto-play is now **{'on' if state else 'off'}**. Requested songs still play either way."
+            )
+
+        @self.tree.command(name="join", description="Make the bot (re)join the music voice channel")
+        async def join(interaction: discord.Interaction) -> None:
+            await interaction.response.defer(ephemeral=True, thinking=True)
+            vc = bot.player.voice
+            if vc is not None and vc.is_connected():
+                await interaction.followup.send("✅ Already connected to the music channel.")
+                return
+            bot.player.wake()
+            await interaction.followup.send("🔄 Reconnecting to the music channel…")
+
+        @self.tree.error
+        async def on_app_command_error(interaction: discord.Interaction, error: app_commands.AppCommandError) -> None:
+            log.exception("Slash command failed", exc_info=error)
+            msg = "Something went wrong running that command."
+            if interaction.response.is_done():
+                await interaction.followup.send(msg, ephemeral=True)
+            else:
+                await interaction.response.send_message(msg, ephemeral=True)
+
+
+def main() -> int:
+    try:
+        config = load_config()
+    except ConfigError as exc:
+        print(f"Configuration error: {exc}", file=sys.stderr)
+        return 2
+
+    logging.basicConfig(
+        level=getattr(logging, config.log_level),
+        format="%(asctime)s %(levelname)-8s %(name)s: %(message)s",
+    )
+    if shutil.which(config.ffmpeg_path) is None:
+        log.error("FFmpeg not found at %r. Install FFmpeg or set FFMPEG_PATH.", config.ffmpeg_path)
+        return 2
+
+    bot = MusicBot(config)
+    try:
+        bot.run(config.token, log_handler=None)
+    except discord.LoginFailure:
+        log.error("Discord rejected the bot token. Check DISCORD_BOT_TOKEN in .env.")
+        return 1
+    except KeyboardInterrupt:
+        pass
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

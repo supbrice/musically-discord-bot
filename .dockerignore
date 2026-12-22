@@ -1,0 +1,12 @@
+.env
+.env.*
+!.env.example
+.venv/
+bot.log
+*.log
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.git/
+music/*
+!music/.gitkeep

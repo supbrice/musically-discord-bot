@@ -1,0 +1,15 @@
+.env
+.env.*
+!.env.example
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Runtime logs
+bot.log
+*.log
+
+# Local audio files are not committed (only the folder placeholder)
+music/*
+!music/.gitkeep
