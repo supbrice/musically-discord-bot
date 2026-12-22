@@ -395,3 +395,108 @@ def test_enqueue_validates_online_query(tmp_path, monkeypatch):
             await p.enqueue("   ")
         assert len(p.queue_snapshot()) == 1
     asyncio.run(scenario())
+
+
+def test_stop_clears_queue_disables_autoplay_and_stops_playback(tmp_path):
+    async def scenario():
+        p, q, c, pf = make_player(tmp_path, ["https://sc/a", "https://sc/b"])
+        p.start()
+        assert await wait_for(lambda: c.clients and c.clients[0].played)
+        vc = c.clients[0]
+        q.enqueue(user("u1"))
+        q.enqueue(user("u2"))
+        stopped, cleared = p.stop_playback()
+        assert stopped is not None and stopped.source == "https://sc/a"
+        assert cleared == 2
+        assert len(q) == 0
+        assert q.autoplay is False
+        assert await wait_for(lambda: p.state == "idle")
+        await asyncio.sleep(0.15)
+        assert len(vc.played) == 1  # nothing restarts after /stop
+        assert p.tracks_failed == 0
+        assert vc.is_connected() and not vc.disconnected  # stays in the voice channel
+        await p.stop()
+    asyncio.run(scenario())
+
+
+def test_play_after_stop_plays_requested_song(tmp_path, monkeypatch):
+    async def fake_resolve_track(query, **kw):
+        return Track(title="Requested", source=query, webpage_url=query, requested_by=kw.get("requested_by"))
+
+    monkeypatch.setattr(player_mod.audio, "resolve_track", fake_resolve_track)
+
+    async def scenario():
+        p, q, c, pf = make_player(tmp_path, ["https://sc/a"])
+        p.start()
+        assert await wait_for(lambda: c.clients and c.clients[0].played)
+        vc = c.clients[0]
+        p.stop_playback()
+        assert await wait_for(lambda: p.state == "idle")
+        track, pos = await p.enqueue("https://example.com/new", requested_by="bryz")
+        assert await wait_for(lambda: len(vc.played) == 2)
+        assert played_sources(vc)[1] == "stream:https://example.com/new"
+        assert p.now_playing().requested_by == "bryz"
+        assert q.autoplay is False
+        # after the requested song ends, autoplay stays off -> idle again
+        await finish_normally(p, vc)
+        assert await wait_for(lambda: p.state == "idle")
+        await asyncio.sleep(0.1)
+        assert len(vc.played) == 2
+        await p.stop()
+    asyncio.run(scenario())
+
+
+def test_stop_while_paused_and_when_idle(tmp_path):
+    async def scenario():
+        p, q, c, pf = make_player(tmp_path, ["https://sc/a"])
+        p.start()
+        assert await wait_for(lambda: c.clients and c.clients[0].played)
+        p.pause()
+        stopped, _ = p.stop_playback()
+        assert stopped is not None and not p.paused
+        assert await wait_for(lambda: p.state == "idle")
+        assert p.stop_playback() == (None, 0)  # idle: nothing to stop
+        await p.stop()
+    asyncio.run(scenario())
+
+
+def test_now_playing_announced_for_each_new_track(tmp_path):
+    async def scenario():
+        seen = []
+
+        async def announce(track):
+            seen.append((track.title, track.is_autoplay))
+
+        p, q, c, pf = make_player(tmp_path, ["https://sc/a", "https://sc/b"], announce=announce)
+        q.enqueue(user("song"))
+        p.start()
+        assert await wait_for(lambda: len(seen) == 1)
+        vc = c.clients[0]
+        await finish_normally(p, vc)
+        assert await wait_for(lambda: len(seen) == 2)
+        await p.stop()
+        assert seen[0] == ("T:https://example.com/song", False)
+        assert seen[1][1] is True
+    asyncio.run(scenario())
+
+
+def test_announce_failure_does_not_interrupt_playback(tmp_path):
+    async def scenario():
+        calls = []
+
+        async def announce(track):
+            calls.append(track.title)
+            raise RuntimeError("Forbidden: missing Send Messages")
+
+        p, q, c, pf = make_player(tmp_path, ["https://sc/a", "https://sc/b"], announce=announce)
+        p.start()
+        assert await wait_for(lambda: len(calls) == 1)
+        vc = c.clients[0]
+        assert vc.is_playing()
+        assert p.now_playing() is not None
+        await finish_normally(p, vc)
+        assert await wait_for(lambda: len(calls) == 2)
+        assert len(vc.played) == 2
+        assert p.tracks_failed == 0
+        await p.stop()
+    asyncio.run(scenario())

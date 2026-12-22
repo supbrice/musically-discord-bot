@@ -27,7 +27,7 @@ bot/models.py ── Track dataclass
 | `bot/playlist.py` | Reads `playlist.txt` (one entry per line; blank lines and `#` comments ignored) and appends new entries. `OnlinePlaylist` loops through the entries, using a shuffle bag so every entry plays once per cycle. `MusicQueue` serves user-queued tracks before auto-play. |
 | `bot/audio.py` | Resolves links and searches with yt-dlp in a worker thread, and detects live streams. Failed links raise a clean error. Builds `FFmpegPCMAudio` with reconnect options and HTTP headers for web streams. |
 | `bot/player.py` | The 24/7 loop: joins the configured voice channel, reconnects with backoff, resolves each track right before playback, skips failed or live entries, backs off when entries keep failing, reloads the playlist file about every 60 s, and provides the playback controls. |
-| `bot/main.py` | discord.py entry point, 10 slash commands, optional server-scoped command sync, and clean shutdown. |
+| `bot/main.py` | discord.py entry point, 11 slash commands, optional server-scoped command sync, and clean shutdown. |
 
 **Playback order:** requested songs (first in, first out) → online auto-play playlist → idle wait if both are empty or auto-play is off.
 A requested song waits for the current track to finish. It does not interrupt it, but `/skip` moves on right away.
@@ -38,21 +38,32 @@ A requested song waits for the current track to finish. It does not interrupt it
 
 | Command | What it does |
 |---|---|
-| `/play <query>` | Queues a YouTube/SoundCloud link or a search. |
+| `/play <query>` | Queues a YouTube, SoundCloud, Spotify, or Apple Music track link, or a search. |
 | `/skip` | Skips the current song. |
 | `/queue` | Shows the current song, requested songs, and player status. |
 | `/pause` / `/resume` | Pauses or resumes playback. |
 | `/nowplaying` | Shows the current song. |
 | `/autoplay [enabled]` | Turns online 24/7 auto-play on or off, or toggles it if no value is given. Requested songs still play. |
 | `/join` | Makes the bot reconnect to the configured music voice channel if it isn't connected. |
+| `/stop` | Stops the current song, clears requested songs, and turns auto-play off. Musically stays in the voice channel. `/play` still plays a requested song afterwards. |
 | `/playlist_add <url_or_query>` | Checks the song with yt-dlp, appends it to `playlist.txt`, and reloads the playlist. Rejects live streams and duplicates. |
 | `/playlist_list` | Shows the 24/7 auto-play playlist entries. |
+
+## Automatic Now Playing messages
+
+Each time a new song starts, Musically posts a chat message such as:
+
+```
+🎵 Now playing: **Flickermood** (3:33) · auto-play · <https://soundcloud.com/forss/flickermood>
+```
+
+The message goes to `MUSIC_TEXT_CHANNEL_ID` if that is set. Otherwise it goes to the built-in text chat of the music voice channel. The message is sent in the background. If the bot lacks **Send Messages** permission, or Discord returns an error, the bot logs a warning and playback continues.
 
 ## Music sources
 
 - **YouTube and SoundCloud links, and text searches:** resolved through yt-dlp. YouTube playback in Discord has been intermittent (see Verification Status).
 - **Live streams:** skipped, because they never end and would stop the playlist from advancing.
-- **Spotify and Apple Music:** **not supported.** Their audio is DRM-protected, and this yt-dlp version has no Spotify extractor. Use a YouTube or SoundCloud link to the same song instead.
+- **Spotify and Apple Music track links:** supported by **link matching**. The bot reads the song title and artist from public metadata (Spotify oEmbed/page tags, Apple iTunes Lookup/page tags), then searches SoundCloud and, if needed, YouTube for a matching audio result. It skips live streams and results that fail to load, such as DRM-protected SoundCloud tracks. No audio is taken from Spotify or Apple Music, and there is no DRM bypass. Album, playlist, and artist links are rejected with a message. The match is a search result, so it may occasionally be a different version (for example a music video or cover).
 - **Local audio files:** removed. The bot is online-only.
 
 Only add music you have the right to play in your server.
@@ -137,6 +148,11 @@ The unit tests cover:
 
 **Unverified**
 - Whether listeners actually hear the audio. Playback is confirmed only by logs.
+**Spotify / Apple Music matching and /stop (Dec 22, 2026)**
+- 77 unit tests pass, including mocked Spotify oEmbed/page metadata, Apple iTunes Lookup/page metadata, SoundCloud-to-YouTube fallback, metadata failures, and /stop behavior, plus automatic Now Playing announcements and graceful handling when sending fails.
+- Live metadata check: a public Spotify track link and public Apple Music album (`?i=`) and song links for "Never Gonna Give You Up" all resolved to "Rick Astley - Never Gonna Give You Up". The audio match came from YouTube because the first SoundCloud search result was DRM-protected and was skipped.
+- Not yet verified: Spotify/Apple Music links played inside Discord through /play or playlist.txt, /stop used by a real user, and Now Playing messages posted in Discord.
+
 - Most slash commands as used by a real user.
 - Reconnecting after a real network or voice disconnect. This is covered only by unit tests with a mocked voice client.
 - The systemd and Docker deployment templates.

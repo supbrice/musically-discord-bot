@@ -10,6 +10,7 @@ from typing import Any, Callable, Dict, Optional
 from urllib.parse import urlparse
 
 from .models import Track
+from .linkmatch import MetadataError, classify_link, resolve_external_query
 
 log = logging.getLogger(__name__)
 
@@ -58,37 +59,108 @@ def _default_ydl_factory(options: Dict[str, Any]) -> Any:
     return yt_dlp.YoutubeDL(options)
 
 
+def _is_live(info: Dict[str, Any]) -> bool:
+    return bool(info.get("is_live")) or info.get("live_status") in ("is_live", "is_upcoming")
+
+
+def _run_ydl(target: str, ydl_factory: Callable[[Dict[str, Any]], Any]) -> Dict[str, Any]:
+    try:
+        with ydl_factory(dict(YDL_OPTIONS)) as ydl:
+            info = ydl.extract_info(target, download=False)
+    except Exception as exc:  # yt-dlp raises many error types; never crash the player
+        raise AudioResolveError(f"Could not load audio: {_short(exc)}") from exc
+    return info or {}
+
+
+def _first_entry(info: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    if "entries" in info:
+        entries = [e for e in (info.get("entries") or []) if e]
+        return entries[0] if entries else None
+    return info or None
+
+
+def _search_sync(
+    search: str,
+    *,
+    ydl_factory: Callable[[Dict[str, Any]], Any],
+    providers: tuple[str, ...] = ("ytsearch1",),
+    skip_live: bool = False,
+    count: int = 5,
+) -> Dict[str, Any]:
+    """Search providers in order; return the first usable (non-live) result."""
+    last_error: Optional[str] = None
+    for provider in providers:
+        n = count if skip_live else 1
+        prefix = provider.replace("1", str(n)) if provider.endswith("1") else provider
+        try:
+            info = _run_ydl(f"{prefix}:{search}", ydl_factory)
+        except AudioResolveError as exc:
+            last_error = str(exc)
+            continue
+        entries = [e for e in (info.get("entries") or []) if e] if "entries" in info else ([info] if info else [])
+        for entry in entries:
+            if skip_live and _is_live(entry):
+                continue
+            if entry.get("url"):
+                return entry
+            # Flat search results may lack a stream URL; resolve the entry page.
+            page = entry.get("webpage_url") or entry.get("url")
+            if page:
+                try:
+                    full = _first_entry(_run_ydl(page, ydl_factory))
+                except AudioResolveError as exc:
+                    last_error = str(exc)
+                    continue
+                if full and full.get("url") and not (skip_live and _is_live(full)):
+                    return full
+        last_error = last_error or "No search results found"
+    raise AudioResolveError(last_error or "No search results found")
+
+
 def _extract_sync(
     query: str,
     *,
     allow_search: bool,
     ydl_factory: Callable[[Dict[str, Any]], Any],
+    metadata_fetch: Optional[Callable[[str], str]] = None,
 ) -> Dict[str, Any]:
     query = query.strip()
     if not query:
         raise AudioResolveError("Empty query")
+
+    external = classify_link(query) if (is_url(query) or query.startswith("spotify:")) else None
+    if external is not None:
+        try:
+            search = resolve_external_query(query, metadata_fetch)
+        except MetadataError as exc:
+            raise AudioResolveError(f"Could not read {external.provider.title().replace('Apple', 'Apple')} link info: {exc}") from exc
+        if not search:
+            raise AudioResolveError("Could not match that link")
+        info = _search_sync(
+            search,
+            ydl_factory=ydl_factory,
+            providers=("scsearch1", "ytsearch1"),
+            skip_live=True,
+        )
+        info = dict(info)
+        info["_matched_from"] = query
+        if not info.get("url"):
+            raise AudioResolveError("No playable audio match found")
+        return info
+
     if is_url(query):
-        target = query
+        info = _run_ydl(query, ydl_factory)
+        if not info:
+            raise AudioResolveError("No audio found")
+        entry = _first_entry(info)
+        if not entry:
+            raise AudioResolveError("No search results found")
+        info = entry
     elif allow_search:
-        target = f"ytsearch1:{query}"
+        info = _search_sync(query, ydl_factory=ydl_factory, providers=("ytsearch1",))
     else:
         raise AudioResolveError("Only http(s) links are supported")
 
-    try:
-        with ydl_factory(dict(YDL_OPTIONS)) as ydl:
-            info = ydl.extract_info(target, download=False)
-    except AudioResolveError:
-        raise
-    except Exception as exc:  # yt-dlp raises many error types; never crash the player
-        raise AudioResolveError(f"Could not load audio: {_short(exc)}") from exc
-
-    if not info:
-        raise AudioResolveError("No audio found")
-    if "entries" in info:
-        entries = [e for e in (info.get("entries") or []) if e]
-        if not entries:
-            raise AudioResolveError("No search results found")
-        info = entries[0]
     if not info.get("url"):
         raise AudioResolveError("No playable audio stream found")
     return info
@@ -121,10 +193,17 @@ async def resolve_web(
     *,
     allow_search: bool = True,
     ydl_factory: Optional[Callable[[Dict[str, Any]], Any]] = None,
+    metadata_fetch: Optional[Callable[[str], str]] = None,
 ) -> ResolvedAudio:
-    """Resolve a URL or search query to a stream URL in a worker thread."""
+    """Resolve a URL or search query to a stream URL in a worker thread.
+
+    Spotify and Apple Music track links are matched to an online audio result
+    through public metadata plus a SoundCloud/YouTube search.
+    """
     factory = ydl_factory or _default_ydl_factory
-    info = await asyncio.to_thread(_extract_sync, query, allow_search=allow_search, ydl_factory=factory)
+    info = await asyncio.to_thread(
+        _extract_sync, query, allow_search=allow_search, ydl_factory=factory, metadata_fetch=metadata_fetch
+    )
     return _to_resolved(info, query)
 
 

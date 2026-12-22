@@ -19,6 +19,7 @@ ConnectFn = Callable[[], Awaitable[Any]]
 SourceBuilder = Callable[..., Any]
 WebResolver = Callable[[str], Awaitable[Any]]
 NotifyFn = Callable[[str], Awaitable[None]]
+AnnounceFn = Callable[[Track], Awaitable[None]]
 
 # A track that "ends" sooner than this (and well before its known duration)
 # is treated as a failed stream, e.g. FFmpeg getting HTTP 403 from the host.
@@ -47,6 +48,7 @@ class MusicPlayer:
         source_builder: Optional[SourceBuilder] = None,
         web_resolver: Optional[WebResolver] = None,
         notify: Optional[NotifyFn] = None,
+        announce: Optional[AnnounceFn] = None,
         idle_timeout: float = 10.0,
         backoff_initial: float = 2.0,
         backoff_max: float = 60.0,
@@ -60,6 +62,8 @@ class MusicPlayer:
         self._source_builder = source_builder or audio.build_ffmpeg_source
         self._web_resolver = web_resolver or audio.resolve_web
         self._notify = notify
+        self._announce = announce
+        self._announce_tasks: set[asyncio.Task] = set()
 
         self.idle_timeout = idle_timeout
         self.backoff_initial = backoff_initial
@@ -288,6 +292,7 @@ class MusicPlayer:
         self._interrupted = False
         self._started_at = time.monotonic()
         self.state = "playing"
+        self._schedule_announce(track)
         log.info(
             "Now playing: %s [%s] (resolved via yt-dlp)",
             track.title,
@@ -305,6 +310,25 @@ class MusicPlayer:
                 loop.call_soon_threadsafe(self._signal)
 
         return _after
+
+    def _schedule_announce(self, track: Track) -> None:
+        """Post the Now Playing message in the background; never blocks or breaks playback."""
+        if self._announce is None:
+            return
+        try:
+            task = asyncio.get_running_loop().create_task(self._safe_announce(track))
+        except RuntimeError:
+            return
+        self._announce_tasks.add(task)
+        task.add_done_callback(self._announce_tasks.discard)
+
+    async def _safe_announce(self, track: Track) -> None:
+        try:
+            await self._announce(track)  # type: ignore[misc]
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            log.warning("Could not post Now Playing message: %s: %s", type(exc).__name__, exc)
 
     async def _record_failure(self, track: Track, reason: str) -> None:
         log.warning("Skipping %r: %s", track.title, reason)
@@ -424,6 +448,30 @@ class MusicPlayer:
         vc.stop()
         self._signal()
         return skipped
+
+    def stop_playback(self) -> tuple[Optional[Track], int]:
+        """Stop playback and stay in the voice channel.
+
+        Clears the user request queue and turns auto-play off so nothing starts
+        again until someone uses /play or /autoplay. Returns the track that was
+        stopped (if any) and how many queued requests were cleared.
+        """
+        cleared = self.queue.clear()
+        self.queue.autoplay = False
+        stopped: Optional[Track] = None
+        vc = self.voice
+        if self.current is not None and vc is not None and self._is_active(vc):
+            stopped = self.current
+            self.paused = False
+            self._skipped = True  # an intentional stop is not a playback failure
+            try:
+                vc.stop()
+            except Exception as exc:
+                log.debug("Ignoring error while stopping playback: %s", exc)
+        elif self.paused:
+            self.paused = False
+        self._signal()
+        return stopped, cleared
 
     def pause(self) -> bool:
         vc = self.voice

@@ -5,17 +5,31 @@ from __future__ import annotations
 import logging
 import shutil
 import sys
-from typing import Optional
+from typing import Any, Optional
 
 import discord
 from discord import app_commands
 from discord.ext import commands
 
 from .config import Config, ConfigError, load_config
+from .models import Track
 from .player import MusicPlayer, PlayerError
 from .playlist import MusicQueue, OnlinePlaylist, load_playlist_file
 
 log = logging.getLogger("musicbot")
+
+
+def format_now_playing(track: Track) -> str:
+    """Build the automatic Now Playing chat message."""
+    text = f"🎵 Now playing: **{track.title}**"
+    if track.duration:
+        total = int(track.duration)
+        text += f" ({total // 60}:{total % 60:02d})"
+    label = "auto-play" if track.is_autoplay else f"requested by {track.requested_by or 'someone'}"
+    text += f" · {label}"
+    if track.webpage_url:
+        text += f" · <{track.webpage_url}>"
+    return text
 
 
 class MusicBot(commands.Bot):
@@ -34,6 +48,7 @@ class MusicBot(commands.Bot):
             self.queue,
             connect=self._connect_voice,
             notify=self._notify_text,
+            announce=self._announce_now_playing,
         )
         self._register_commands()
 
@@ -79,6 +94,36 @@ class MusicBot(commands.Bot):
             except discord.HTTPException:
                 log.debug("Could not send notification", exc_info=True)
 
+    async def _announce_channel(self) -> Optional[Any]:
+        """MUSIC_TEXT_CHANNEL_ID if set, otherwise the music voice channel's built-in chat."""
+        channel_id = self.config.music_text_channel_id or self.config.music_voice_channel_id
+        channel = self.get_channel(channel_id)
+        if channel is None:
+            try:
+                channel = await self.fetch_channel(channel_id)
+            except discord.HTTPException as exc:
+                log.warning("Now Playing channel %s not found: %s", channel_id, exc)
+                return None
+        return channel
+
+    async def _announce_now_playing(self, track: Track) -> None:
+        channel = await self._announce_channel()
+        if channel is None or not isinstance(channel, discord.abc.Messageable):
+            return
+        try:
+            await channel.send(
+                format_now_playing(track),
+                allowed_mentions=discord.AllowedMentions.none(),
+                suppress_embeds=True,
+            )
+        except discord.Forbidden:
+            log.warning(
+                "Missing permission to post Now Playing in channel %s (needs View Channel + Send Messages)",
+                getattr(channel, "id", "?"),
+            )
+        except discord.HTTPException as exc:
+            log.warning("Could not post Now Playing message: %s", exc)
+
     # ------------------------------------------------------------ lifecycle
     async def setup_hook(self) -> None:
         if self.config.guild_id:
@@ -103,8 +148,8 @@ class MusicBot(commands.Bot):
     def _register_commands(self) -> None:
         bot = self
 
-        @self.tree.command(name="play", description="Add an online song to the queue (YouTube/SoundCloud link or search)")
-        @app_commands.describe(query="A YouTube/SoundCloud link or a search")
+        @self.tree.command(name="play", description="Add a song to the queue (YouTube, SoundCloud, Spotify, or Apple Music link, or search)")
+        @app_commands.describe(query="A YouTube, SoundCloud, Spotify, or Apple Music link, or a search")
         async def play(interaction: discord.Interaction, query: str) -> None:
             await interaction.response.defer(thinking=True)
             try:
@@ -125,6 +170,17 @@ class MusicBot(commands.Bot):
                 await interaction.response.send_message("Nothing is playing.")
             else:
                 await interaction.response.send_message(f"⏭️ Skipped **{skipped.title}**")
+
+        @self.tree.command(name="stop", description="Stop playback, clear requested songs, and turn auto-play off")
+        async def stop(interaction: discord.Interaction) -> None:
+            stopped, cleared = bot.player.stop_playback()
+            parts = ["⏹️ Stopped."]
+            if stopped is not None:
+                parts.append(f"Ended **{stopped.title}**.")
+            if cleared:
+                parts.append(f"Cleared {cleared} requested song(s).")
+            parts.append("Auto-play is off. Use /play to play a song, or /autoplay on to resume 24/7 auto-play.")
+            await interaction.response.send_message(" ".join(parts))
 
         @self.tree.command(name="queue", description="Show requested songs and player status")
         async def queue(interaction: discord.Interaction) -> None:
@@ -189,7 +245,7 @@ class MusicBot(commands.Bot):
             await interaction.followup.send("🔄 Reconnecting to the music channel…")
 
         @self.tree.command(name="playlist_add", description="Add an online song to the 24/7 auto-play playlist")
-        @app_commands.describe(url_or_query="A YouTube/SoundCloud link or a search")
+        @app_commands.describe(url_or_query="A YouTube, SoundCloud, Spotify, or Apple Music link, or a search")
         async def playlist_add(interaction: discord.Interaction, url_or_query: str) -> None:
             await interaction.response.defer(thinking=True)
             try:
