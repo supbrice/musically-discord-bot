@@ -27,7 +27,7 @@ bot/models.py ── Track dataclass
 | `bot/playlist.py` | Reads `playlist.txt` (one entry per line; blank lines and `#` comments ignored) and appends new entries. `OnlinePlaylist` loops through the entries, using a shuffle bag so every entry plays once per cycle. `MusicQueue` serves user-queued tracks before auto-play. |
 | `bot/audio.py` | Resolves links and searches with yt-dlp in a worker thread, and detects live streams. Failed links raise a clean error. Builds `FFmpegPCMAudio` with reconnect options and HTTP headers for web streams. |
 | `bot/player.py` | The 24/7 loop: joins the configured voice channel, reconnects with backoff, resolves each track right before playback, skips failed or live entries, backs off when entries keep failing, reloads the playlist file about every 60 s, and provides the playback controls. |
-| `bot/main.py` | discord.py entry point, 11 slash commands, optional server-scoped command sync, and clean shutdown. |
+| `bot/main.py` | discord.py entry point, 13 slash commands, optional server-scoped command sync, and clean shutdown. |
 
 **Playback order:** requested songs (first in, first out) → online auto-play playlist → idle wait if both are empty or auto-play is off.
 A requested song waits for the current track to finish. It does not interrupt it, but `/skip` moves on right away.
@@ -40,6 +40,8 @@ A requested song waits for the current track to finish. It does not interrupt it
 |---|---|
 | `/play <query>` | Queues a YouTube, SoundCloud, Spotify, or Apple Music track link, or a search. |
 | `/skip` | Skips the current song. |
+| `/next` | Same as `/skip`: skips the current song and moves to the next one. |
+| `/previous` | Goes back to the previous song from playback history (last 50 songs). Repeated use steps further back. Replies if there is no earlier song. Works after `/stop` too. |
 | `/queue` | Shows the current song, requested songs, and player status. |
 | `/pause` / `/resume` | Pauses or resumes playback. |
 | `/nowplaying` | Shows the current song. |
@@ -190,3 +192,6 @@ The unit tests cover:
 On Dec 22, 2026, Bryz saw Musically's green speaking ring in 🎶︱worship but heard nothing. FFmpeg was decoding normal, non-silent audio: the SoundCloud tracks measured -17 dB and -29 dB mean volume. libopus 1.5.2 was loaded, and the bot was sending about 50 UDP voice packets per second.
 
 The cause was the voice encryption library. `davey` 0.2.x changed how DAVE encryption keys are installed, and discord.py 2.7.1 doesn't make the new calls. As a result, listeners can't decrypt the bot's audio (upstream issues Rapptz/discord.py#10549 and #10557). `requirements.txt` now pins `davey==0.1.7`.
+
+**/next and /previous (Dec 22, 2026)**
+- Added with unit tests for going back one song, stepping back repeatedly, empty history, going back after `/stop` with auto-play off, and bounded history. Not yet verified: `/next` and `/previous` used by a real user in Discord.

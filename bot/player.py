@@ -64,6 +64,11 @@ class MusicPlayer:
         self._notify = notify
         self._announce = announce
         self._announce_tasks: set[asyncio.Task] = set()
+        self.history_limit = 50
+        self._history: List[Track] = []
+        self._hist_pos = -1  # index in _history of the current/last started track
+        self._pending_history_pos: Optional[int] = None  # set when replaying from history
+        self._suppress_history = False  # set when replaying after a disconnect
 
         self.idle_timeout = idle_timeout
         self.backoff_initial = backoff_initial
@@ -159,6 +164,7 @@ class MusicPlayer:
             if interrupted:
                 log.info("Playback of %r interrupted by disconnect; replaying after reconnect", finished.title)
                 self.queue.enqueue_front(finished)
+                self._suppress_history = True
                 self._reset_track_flags()
                 return
             failure = self._end_failure(finished)
@@ -292,6 +298,7 @@ class MusicPlayer:
         self._interrupted = False
         self._started_at = time.monotonic()
         self.state = "playing"
+        self._record_history(track)
         self._schedule_announce(track)
         log.info(
             "Now playing: %s [%s] (resolved via yt-dlp)",
@@ -329,6 +336,74 @@ class MusicPlayer:
             raise
         except Exception as exc:
             log.warning("Could not post Now Playing message: %s: %s", type(exc).__name__, exc)
+
+    @staticmethod
+    def _history_copy(track: Track) -> Track:
+        # Keep the original request (source / webpage_url) so it is re-resolved fresh later.
+        return Track(
+            title=track.title,
+            source=track.source,
+            source_type=track.source_type,
+            requested_by=track.requested_by,
+            duration=track.duration,
+            webpage_url=track.webpage_url,
+        )
+
+    def _record_history(self, track: Track) -> None:
+        if self._suppress_history:
+            self._suppress_history = False
+            self._pending_history_pos = None
+            return
+        if self._pending_history_pos is not None:
+            self._hist_pos = self._pending_history_pos
+            self._pending_history_pos = None
+            # refresh stored metadata (title/duration) without changing the request
+            if 0 <= self._hist_pos < len(self._history):
+                self._history[self._hist_pos].title = track.title
+                self._history[self._hist_pos].duration = track.duration
+            return
+        # A new track after going back drops the "forward" history.
+        if self._hist_pos < len(self._history) - 1:
+            del self._history[self._hist_pos + 1:]
+        self._history.append(self._history_copy(track))
+        if len(self._history) > self.history_limit:
+            del self._history[: len(self._history) - self.history_limit]
+        self._hist_pos = len(self._history) - 1
+
+    def history_snapshot(self) -> List[Track]:
+        return list(self._history)
+
+    def previous(self) -> Optional[Track]:
+        """Go back to the previous track in playback history.
+
+        Returns the track that will play, or None if there is no earlier track.
+        Repeated calls step further back.
+        """
+        if not self._history:
+            return None
+        vc = self.voice
+        playing = self.current is not None and vc is not None and self._is_active(vc)
+        # Step back from the history position of the current/last started track
+        # (or from a pending go-back that has not started yet).
+        base = self._pending_history_pos if self._pending_history_pos is not None else self._hist_pos
+        target = base - 1
+        if target < 0 or target >= len(self._history):
+            return None
+        prev = self._history_copy(self._history[target])
+        self._pending_history_pos = target
+        self._suppress_history = False
+        if playing:
+            self.paused = False
+            self._skipped = True  # intentional change, not a failure
+            self.queue.enqueue_front(prev)
+            try:
+                vc.stop()
+            except Exception as exc:
+                log.debug("Ignoring error while stopping playback: %s", exc)
+        else:
+            self.queue.enqueue_front(prev)
+        self._signal()
+        return prev
 
     async def _record_failure(self, track: Track, reason: str) -> None:
         log.warning("Skipping %r: %s", track.title, reason)

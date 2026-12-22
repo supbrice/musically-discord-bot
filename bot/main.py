@@ -171,6 +171,22 @@ class MusicBot(commands.Bot):
             else:
                 await interaction.response.send_message(f"⏭️ Skipped **{skipped.title}**")
 
+        @self.tree.command(name="next", description="Skip to the next song (same as /skip)")
+        async def next_(interaction: discord.Interaction) -> None:
+            skipped = bot.player.skip()
+            if skipped is None:
+                await interaction.response.send_message("Nothing is playing.")
+            else:
+                await interaction.response.send_message(f"⏭️ Skipped **{skipped.title}**")
+
+        @self.tree.command(name="previous", description="Play the previous song from playback history")
+        async def previous(interaction: discord.Interaction) -> None:
+            prev = bot.player.previous()
+            if prev is None:
+                await interaction.response.send_message("⏮️ There is no previous song to go back to.")
+            else:
+                await interaction.response.send_message(f"⏮️ Going back to **{prev.title}**")
+
         @self.tree.command(name="stop", description="Stop playback, clear requested songs, and turn auto-play off")
         async def stop(interaction: discord.Interaction) -> None:
             stopped, cleared = bot.player.stop_playback()

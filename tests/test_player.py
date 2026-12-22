@@ -500,3 +500,104 @@ def test_announce_failure_does_not_interrupt_playback(tmp_path):
         assert p.tracks_failed == 0
         await p.stop()
     asyncio.run(scenario())
+
+
+def _sources_played(vc):
+    return played_sources(vc)
+
+
+def test_previous_goes_back_one_track(tmp_path):
+    async def scenario():
+        p, q, c, pf = make_player(tmp_path, ["https://sc/a", "https://sc/b", "https://sc/c"])
+        p.start()
+        assert await wait_for(lambda: c.clients and c.clients[0].played)
+        vc = c.clients[0]
+        assert p.previous() is None  # first track: nothing before it
+        await finish_normally(p, vc)
+        assert played_sources(vc)[1] == "stream:https://sc/b"
+        prev = p.previous()
+        assert prev is not None and prev.source == "https://sc/a"
+        assert await wait_for(lambda: len(vc.played) == 3)
+        assert played_sources(vc)[2] == "stream:https://sc/a"
+        assert p.tracks_failed == 0
+        await p.stop()
+    asyncio.run(scenario())
+
+
+def test_previous_steps_back_repeatedly_without_looping(tmp_path):
+    async def scenario():
+        p, q, c, pf = make_player(tmp_path, ["https://sc/a", "https://sc/b", "https://sc/c", "https://sc/d"])
+        p.start()
+        assert await wait_for(lambda: c.clients and c.clients[0].played)
+        vc = c.clients[0]
+        await finish_normally(p, vc)
+        await finish_normally(p, vc)
+        assert played_sources(vc)[:3] == ["stream:https://sc/a", "stream:https://sc/b", "stream:https://sc/c"]
+        assert p.previous().source == "https://sc/b"
+        assert await wait_for(lambda: len(vc.played) == 4)
+        assert p.previous().source == "https://sc/a"
+        assert await wait_for(lambda: len(vc.played) == 5)
+        assert p.previous() is None
+        assert played_sources(vc)[3:] == ["stream:https://sc/b", "stream:https://sc/a"]
+        # after going back, normal advance continues forward through history order? next new track is fine
+        await p.stop()
+    asyncio.run(scenario())
+
+
+def test_previous_empty_history(tmp_path):
+    async def scenario():
+        p, q, c, pf = make_player(tmp_path)
+        assert p.previous() is None
+        p.start()
+        assert await wait_for(lambda: p.state == "idle")
+        assert p.previous() is None
+        await p.stop()
+    asyncio.run(scenario())
+
+
+def test_previous_works_when_autoplay_off_after_stop(tmp_path):
+    async def scenario():
+        p, q, c, pf = make_player(tmp_path, ["https://sc/a", "https://sc/b"])
+        p.start()
+        assert await wait_for(lambda: c.clients and c.clients[0].played)
+        vc = c.clients[0]
+        await finish_normally(p, vc)
+        assert played_sources(vc)[1] == "stream:https://sc/b"
+        p.stop_playback()
+        assert q.autoplay is False
+        assert await wait_for(lambda: p.state == "idle")
+        prev = p.previous()
+        assert prev is not None and prev.source == "https://sc/a"
+        assert await wait_for(lambda: len(vc.played) == 3)
+        assert played_sources(vc)[2] == "stream:https://sc/a"
+        assert q.autoplay is False
+        await p.stop()
+    asyncio.run(scenario())
+
+
+def test_next_behaves_like_skip(tmp_path):
+    async def scenario():
+        p, q, c, pf = make_player(tmp_path, ["https://sc/a", "https://sc/b"])
+        assert p.skip() is None
+        p.start()
+        assert await wait_for(lambda: c.clients and c.clients[0].played)
+        vc = c.clients[0]
+        assert p.skip().source == "https://sc/a"
+        assert await wait_for(lambda: len(vc.played) == 2)
+        assert p.now_playing().source == "https://sc/b"
+        await p.stop()
+    asyncio.run(scenario())
+
+
+def test_history_is_bounded(tmp_path):
+    async def scenario():
+        p, q, c, pf = make_player(tmp_path, ["https://sc/a"])
+        p.history_limit = 3
+        p.start()
+        assert await wait_for(lambda: c.clients and c.clients[0].played)
+        vc = c.clients[0]
+        for _ in range(4):
+            await finish_normally(p, vc)
+        assert len(p.history_snapshot()) <= 3
+        await p.stop()
+    asyncio.run(scenario())
