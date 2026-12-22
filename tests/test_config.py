@@ -2,7 +2,7 @@ import pytest
 
 from bot.config import ConfigError, load_config
 
-BASE = {"DISCORD_BOT_TOKEN": "test-token-not-real", "MUSIC_VOICE_CHANNEL_ID": "123456789"}
+BASE = {"DISCORD_MUSIC_BOT_TOKEN": "test-token-not-real", "MUSIC_VOICE_CHANNEL_ID": "123456789"}
 
 
 def test_defaults():
@@ -11,7 +11,8 @@ def test_defaults():
     assert cfg.music_voice_channel_id == 123456789
     assert cfg.guild_id is None
     assert cfg.music_text_channel_id is None
-    assert str(cfg.music_dir) == "music"
+    assert str(cfg.autoplay_playlist_file) == "playlist.txt"
+    assert not hasattr(cfg, "music_dir")
     assert cfg.autoplay_shuffle is True
     assert cfg.ffmpeg_path == "ffmpeg"
     assert cfg.log_level == "INFO"
@@ -22,20 +23,20 @@ def test_all_values_parsed():
         BASE,
         GUILD_ID="42",
         MUSIC_TEXT_CHANNEL_ID="77",
-        MUSIC_DIR="/tmp/songs",
+        AUTOPLAY_PLAYLIST_FILE="/tmp/list.txt",
         AUTOPLAY_SHUFFLE="no",
         FFMPEG_PATH="/usr/bin/ffmpeg",
         LOG_LEVEL="debug",
     )
     cfg = load_config(env)
     assert (cfg.guild_id, cfg.music_text_channel_id) == (42, 77)
-    assert str(cfg.music_dir) == "/tmp/songs"
+    assert str(cfg.autoplay_playlist_file) == "/tmp/list.txt"
     assert cfg.autoplay_shuffle is False
     assert cfg.ffmpeg_path == "/usr/bin/ffmpeg"
     assert cfg.log_level == "DEBUG"
 
 
-@pytest.mark.parametrize("missing", ["DISCORD_BOT_TOKEN", "MUSIC_VOICE_CHANNEL_ID"])
+@pytest.mark.parametrize("missing", ["MUSIC_VOICE_CHANNEL_ID"])
 def test_missing_required(missing):
     env = dict(BASE)
     env[missing] = "   "
@@ -44,7 +45,7 @@ def test_missing_required(missing):
 
 
 def test_missing_token_key():
-    with pytest.raises(ConfigError, match="DISCORD_BOT_TOKEN"):
+    with pytest.raises(ConfigError, match="DISCORD_MUSIC_BOT_TOKEN"):
         load_config({"MUSIC_VOICE_CHANNEL_ID": "1"})
 
 
@@ -79,16 +80,6 @@ def test_token_not_in_repr():
     assert "test-token-not-real" not in str(cfg)
 
 
-def test_dotenv_file_loaded(tmp_path, monkeypatch):
-    for key in list(BASE) + ["DISCORD_MUSIC_BOT_TOKEN", "GUILD_ID", "MUSIC_DIR", "MUSIC_VOICE_CHANNEL_ID", "LOG_LEVEL", "AUTOPLAY_SHUFFLE", "FFMPEG_PATH", "MUSIC_TEXT_CHANNEL_ID"]:
-        monkeypatch.delenv(key, raising=False)
-    env_file = tmp_path / ".env"
-    env_file.write_text("DISCORD_BOT_TOKEN=from-file\nMUSIC_VOICE_CHANNEL_ID=555\n")
-    cfg = load_config(dotenv_path=env_file)
-    assert cfg.token == "from-file"
-    assert cfg.music_voice_channel_id == 555
-
-
 def test_music_token_preferred_over_bot_token():
     cfg = load_config({"DISCORD_MUSIC_BOT_TOKEN": "music-token", "DISCORD_BOT_TOKEN": "other-token", "MUSIC_VOICE_CHANNEL_ID": "1"})
     assert cfg.token == "music-token"
@@ -102,3 +93,15 @@ def test_falls_back_to_bot_token():
 def test_missing_both_tokens():
     with pytest.raises(ConfigError, match="DISCORD_MUSIC_BOT_TOKEN"):
         load_config({"MUSIC_VOICE_CHANNEL_ID": "1"})
+
+
+def test_dotenv_file_loaded(tmp_path, monkeypatch):
+    keys = ["DISCORD_BOT_TOKEN", "DISCORD_MUSIC_BOT_TOKEN", "GUILD_ID", "AUTOPLAY_PLAYLIST_FILE",
+            "MUSIC_VOICE_CHANNEL_ID", "LOG_LEVEL", "AUTOPLAY_SHUFFLE", "FFMPEG_PATH", "MUSIC_TEXT_CHANNEL_ID"]
+    for key in keys:
+        monkeypatch.delenv(key, raising=False)
+    env_file = tmp_path / ".env"
+    env_file.write_text("DISCORD_MUSIC_BOT_TOKEN=from-file\nMUSIC_VOICE_CHANNEL_ID=555\n")
+    cfg = load_config(dotenv_path=env_file)
+    assert cfg.token == "from-file"
+    assert cfg.music_voice_channel_id == 555

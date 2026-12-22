@@ -9,7 +9,3 @@ __pycache__/
 # Runtime logs
 bot.log
 *.log
-
-# Local audio files are not committed (only the folder placeholder)
-music/*
-!music/.gitkeep

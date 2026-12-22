@@ -28,7 +28,7 @@ class Config:
     music_voice_channel_id: int
     guild_id: Optional[int] = None
     music_text_channel_id: Optional[int] = None
-    music_dir: Path = Path("./music")
+    autoplay_playlist_file: Path = Path("./playlist.txt")
     autoplay_shuffle: bool = True
     ffmpeg_path: str = "ffmpeg"
     log_level: str = "INFO"
@@ -95,7 +95,7 @@ def load_config(
     guild_id = _parse_id("GUILD_ID", env.get("GUILD_ID"), required=False)
     text_id = _parse_id("MUSIC_TEXT_CHANNEL_ID", env.get("MUSIC_TEXT_CHANNEL_ID"), required=False)
 
-    music_dir = Path(_clean(env.get("MUSIC_DIR")) or "./music").expanduser()
+    playlist_file = Path(_clean(env.get("AUTOPLAY_PLAYLIST_FILE")) or "./playlist.txt").expanduser()
     autoplay_shuffle = _parse_bool("AUTOPLAY_SHUFFLE", env.get("AUTOPLAY_SHUFFLE"), True)
     ffmpeg_path = _clean(env.get("FFMPEG_PATH")) or "ffmpeg"
     log_level = (_clean(env.get("LOG_LEVEL")) or "INFO").upper()
@@ -107,7 +107,7 @@ def load_config(
         music_voice_channel_id=int(voice_id),
         guild_id=guild_id,
         music_text_channel_id=text_id,
-        music_dir=music_dir,
+        autoplay_playlist_file=playlist_file,
         autoplay_shuffle=autoplay_shuffle,
         ffmpeg_path=ffmpeg_path,
         log_level=log_level,

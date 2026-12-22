@@ -3,31 +3,29 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Literal, Optional
-
-SourceType = Literal["local", "web"]
+from typing import Optional
 
 
 @dataclass
 class Track:
-    """A playable track.
+    """An online playable track.
 
-    For ``local`` tracks, ``source`` is a file path.
-    For ``web`` tracks, ``source`` is the original URL or search query
-    (resolved to a fresh stream URL right before playback), and
-    ``webpage_url`` is the page the audio came from.
+    ``source`` is the original URL or search query. It is resolved to a fresh
+    stream URL with yt-dlp right before playback, so stream URLs never expire
+    while a track waits in the queue. ``webpage_url`` is the page the audio
+    came from, when known.
     """
 
     title: str
     source: str
-    source_type: SourceType
+    source_type: str = "web"
     requested_by: Optional[str] = None
     duration: Optional[float] = None
     webpage_url: Optional[str] = None
 
     @property
     def is_autoplay(self) -> bool:
-        return self.source_type == "local" and self.requested_by is None
+        return self.requested_by is None
 
     def display(self) -> str:
         if self.duration:

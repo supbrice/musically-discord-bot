@@ -34,7 +34,7 @@ NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=true
-ReadWritePaths=/opt/musically/app/music
+ReadWritePaths=/opt/musically/app/playlist.txt
 
 [Install]
 WantedBy=multi-user.target

@@ -85,9 +85,7 @@ def test_real_ytdlp_factory_handles_bad_url_without_network():
         run(resolve_web("https://unsupported.invalid/nothing", allow_search=False))
 
 
-def test_ffmpeg_options_local_vs_web():
-    local = ffmpeg_options("local", ffmpeg_path="/opt/ffmpeg")
-    assert local == {"executable": "/opt/ffmpeg", "before_options": None, "options": "-vn"}
+def test_ffmpeg_options_web():
     web = ffmpeg_options("web")
     assert web["before_options"] == audio.WEB_BEFORE_OPTIONS
     assert "-reconnect 1" in web["before_options"]
@@ -100,25 +98,9 @@ def test_ffmpeg_web_headers_added():
     assert "User-Agent: UA" in web["before_options"]
 
 
-def test_build_ffmpeg_source_local_file_decodes(tmp_path):
-    import math
-    import struct
-    import wave
-
-    path = tmp_path / "tone.wav"
-    with wave.open(str(path), "wb") as w:
-        w.setnchannels(2)
-        w.setsampwidth(2)
-        w.setframerate(48000)
-        w.writeframes(b"".join(struct.pack("<hh", int(1000 * math.sin(i / 10)), 0) for i in range(4800)))
-    src = audio.build_ffmpeg_source(str(path), "local")
-    try:
-        data = src.read()
-        assert len(data) > 0  # 20 ms of 48kHz stereo s16le = 3840 bytes
-    finally:
-        src.cleanup()
-
-
-def test_build_ffmpeg_missing_local_file(tmp_path):
-    with pytest.raises(FileNotFoundError):
-        audio.build_ffmpeg_source(str(tmp_path / "missing.mp3"), "local")
+def test_resolved_live_flag():
+    fake = FakeYDL({"url": "https://cdn/s", "title": "Radio", "live_status": "is_live"})
+    res = run(resolve_web("https://example.com/live", ydl_factory=fake.factory))
+    assert res.is_live is True
+    fake2 = FakeYDL({"url": "https://cdn/s", "title": "Song", "live_status": "not_live"})
+    assert run(resolve_web("https://example.com/song", ydl_factory=fake2.factory)).is_live is False

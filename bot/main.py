@@ -13,7 +13,7 @@ from discord.ext import commands
 
 from .config import Config, ConfigError, load_config
 from .player import MusicPlayer, PlayerError
-from .playlist import LocalPlaylist, MusicQueue, scan_music_dir
+from .playlist import MusicQueue, OnlinePlaylist, load_playlist_file
 
 log = logging.getLogger("musicbot")
 
@@ -25,8 +25,10 @@ class MusicBot(commands.Bot):
         intents.voice_states = True
         super().__init__(command_prefix=commands.when_mentioned, intents=intents)
         self.config = config
-        local = LocalPlaylist(scan_music_dir(config.music_dir), shuffle=config.autoplay_shuffle)
-        self.queue = MusicQueue(local, autoplay=True)
+        entries = load_playlist_file(config.autoplay_playlist_file)
+        log.info("Loaded %d auto-play entries from %s", len(entries), config.autoplay_playlist_file)
+        playlist = OnlinePlaylist(entries, shuffle=config.autoplay_shuffle)
+        self.queue = MusicQueue(playlist, autoplay=True)
         self.player = MusicPlayer(
             config,
             self.queue,
@@ -101,8 +103,8 @@ class MusicBot(commands.Bot):
     def _register_commands(self) -> None:
         bot = self
 
-        @self.tree.command(name="play", description="Add a song to the queue (web link, search, or local file name)")
-        @app_commands.describe(query="A web link, a search, or a file name from the music folder")
+        @self.tree.command(name="play", description="Add an online song to the queue (YouTube/SoundCloud link or search)")
+        @app_commands.describe(query="A YouTube/SoundCloud link or a search")
         async def play(interaction: discord.Interaction, query: str) -> None:
             await interaction.response.defer(thinking=True)
             try:
@@ -143,7 +145,7 @@ class MusicBot(commands.Bot):
                 lines.append("No requested songs in the queue.")
             status = bot.player.status()
             lines.append(
-                f"Auto-play: {'on' if status['autoplay'] else 'off'} · local tracks: {status['local_tracks']} · state: {status['state']}"
+                f"Auto-play: {'on' if status['autoplay'] else 'off'} · playlist entries: {status['playlist_entries']} · state: {status['state']}"
             )
             await interaction.response.send_message("\n".join(lines))
 
@@ -168,12 +170,12 @@ class MusicBot(commands.Bot):
             link = f" <{current.webpage_url}>" if current.webpage_url else ""
             await interaction.response.send_message(f"🎶 **{current.display()}**{paused} — {label}{link}")
 
-        @self.tree.command(name="autoplay", description="Turn local 24/7 auto-play on or off")
+        @self.tree.command(name="autoplay", description="Turn online 24/7 auto-play on or off")
         @app_commands.describe(enabled="Leave empty to toggle")
         async def autoplay(interaction: discord.Interaction, enabled: Optional[bool] = None) -> None:
             state = bot.player.toggle_autoplay(enabled)
             await interaction.response.send_message(
-                f"🔁 Local auto-play is now **{'on' if state else 'off'}**. Requested songs still play either way."
+                f"🔁 Online auto-play is now **{'on' if state else 'off'}**. Requested songs still play either way."
             )
 
         @self.tree.command(name="join", description="Make the bot (re)join the music voice channel")
@@ -185,6 +187,30 @@ class MusicBot(commands.Bot):
                 return
             bot.player.wake()
             await interaction.followup.send("🔄 Reconnecting to the music channel…")
+
+        @self.tree.command(name="playlist_add", description="Add an online song to the 24/7 auto-play playlist")
+        @app_commands.describe(url_or_query="A YouTube/SoundCloud link or a search")
+        async def playlist_add(interaction: discord.Interaction, url_or_query: str) -> None:
+            await interaction.response.defer(thinking=True)
+            try:
+                title, count = await bot.player.playlist_add(url_or_query)
+            except PlayerError as exc:
+                await interaction.followup.send(f"❌ {exc}")
+                return
+            await interaction.followup.send(f"✅ Added **{title}** to the 24/7 playlist ({count} entries).")
+
+        @self.tree.command(name="playlist_list", description="Show the 24/7 online auto-play playlist")
+        async def playlist_list(interaction: discord.Interaction) -> None:
+            entries = bot.player.playlist_entries()
+            if not entries:
+                await interaction.response.send_message("The 24/7 playlist is empty. Add songs with /playlist_add.")
+                return
+            lines = [f"**24/7 playlist ({len(entries)} entries, auto-play {'on' if bot.player.queue.autoplay else 'off'}):**"]
+            for i, e in enumerate(entries[:25], 1):
+                lines.append(f"{i}. {e}")
+            if len(entries) > 25:
+                lines.append(f"…and {len(entries) - 25} more")
+            await interaction.response.send_message("\n".join(lines))
 
         @self.tree.error
         async def on_app_command_error(interaction: discord.Interaction, error: app_commands.AppCommandError) -> None:
@@ -215,7 +241,7 @@ def main() -> int:
     try:
         bot.run(config.token, log_handler=None)
     except discord.LoginFailure:
-        log.error("Discord rejected the bot token. Check DISCORD_BOT_TOKEN in .env.")
+        log.error("Discord rejected the bot token. Check DISCORD_MUSIC_BOT_TOKEN.")
         return 1
     except KeyboardInterrupt:
         pass

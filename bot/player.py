@@ -1,18 +1,17 @@
-"""24/7 music player: auto-join, reconnect with backoff, continuous playback."""
+"""24/7 music player: auto-join, reconnect with backoff, continuous online playback."""
 
 from __future__ import annotations
 
 import asyncio
 import logging
 import time
-from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, List, Optional
 
 from . import audio
 from .audio import AudioResolveError
 from .config import Config
 from .models import Track
-from .playlist import MusicQueue, find_local_track, scan_music_dir
+from .playlist import MusicQueue, append_playlist_entry, load_playlist_file
 
 log = logging.getLogger(__name__)
 
@@ -21,17 +20,22 @@ SourceBuilder = Callable[..., Any]
 WebResolver = Callable[[str], Awaitable[Any]]
 NotifyFn = Callable[[str], Awaitable[None]]
 
+# A track that "ends" sooner than this (and well before its known duration)
+# is treated as a failed stream, e.g. FFmpeg getting HTTP 403 from the host.
+EARLY_END_SECONDS = 5.0
+
 
 class PlayerError(Exception):
     """User-facing player error (bad request, nothing to control, etc.)."""
 
 
 class MusicPlayer:
-    """Keeps the bot in the configured voice channel and plays music non-stop.
+    """Keeps the bot in the configured voice channel and plays online music non-stop.
 
-    Order of playback: user-queued tracks first, then local auto-play tracks
-    from MUSIC_DIR. If neither has anything, the loop idles on an event with a
-    timeout instead of busy-looping.
+    Order of playback: user-queued tracks first, then the online auto-play
+    playlist (AUTOPLAY_PLAYLIST_FILE). Every track is resolved with yt-dlp right
+    before playback. If neither source has anything, the loop idles on an event
+    with a timeout instead of busy-looping.
     """
 
     def __init__(
@@ -47,8 +51,8 @@ class MusicPlayer:
         backoff_initial: float = 2.0,
         backoff_max: float = 60.0,
         failure_delay: float = 1.0,
-        max_consecutive_failures: int = 5,
-        rescan_interval: float = 60.0,
+        failure_backoff: float = 20.0,
+        reload_interval: float = 60.0,
     ) -> None:
         self.config = config
         self.queue = queue
@@ -61,8 +65,8 @@ class MusicPlayer:
         self.backoff_initial = backoff_initial
         self.backoff_max = backoff_max
         self.failure_delay = failure_delay
-        self.max_consecutive_failures = max_consecutive_failures
-        self.rescan_interval = rescan_interval
+        self.failure_backoff = failure_backoff
+        self.reload_interval = reload_interval
 
         self.voice: Any = None
         self.current: Optional[Track] = None
@@ -76,7 +80,11 @@ class MusicPlayer:
         self._consecutive_failures = 0
         self._backoff = backoff_initial
         self._interrupted = False
-        self._last_scan = 0.0
+        self._skipped = False
+        self._after_error: Optional[str] = None
+        self._started_at = 0.0
+        self._last_reload_check = 0.0
+        self._playlist_mtime: Optional[float] = self._mtime()
         self._recent_failures: List[str] = []
 
         self._loop: Optional[asyncio.AbstractEventLoop] = None
@@ -147,10 +155,18 @@ class MusicPlayer:
             if interrupted:
                 log.info("Playback of %r interrupted by disconnect; replaying after reconnect", finished.title)
                 self.queue.enqueue_front(finished)
+                self._reset_track_flags()
+                return
+            failure = self._end_failure(finished)
+            self._reset_track_flags()
+            if failure is not None:
+                await self._record_failure(finished, failure)
+                await self._after_failure()
                 return
             self.tracks_played += 1
+            self._consecutive_failures = 0
 
-        self._maybe_rescan()
+        self._maybe_reload_playlist()
         track = self.queue.next_track()
         if track is None:
             self.state = "idle"
@@ -158,15 +174,33 @@ class MusicPlayer:
             return
 
         ok = await self._play_track(track)
-        if ok:
-            self._consecutive_failures = 0
-            return
+        if not ok:
+            await self._after_failure()
 
+    def _reset_track_flags(self) -> None:
+        self._skipped = False
+        self._after_error = None
+
+    def _end_failure(self, track: Track) -> Optional[str]:
+        """Return a failure reason if the track ended abnormally, else None."""
+        if self._skipped:
+            return None
+        if self._after_error:
+            return f"playback error: {self._after_error}"
+        elapsed = time.monotonic() - self._started_at
+        if elapsed < EARLY_END_SECONDS and (track.duration is None or track.duration > EARLY_END_SECONDS * 2):
+            return f"stream ended after {elapsed:.1f}s (see FFmpeg errors above)"
+        return None
+
+    async def _after_failure(self) -> None:
         self._consecutive_failures += 1
         self.tracks_failed += 1
-        if self._consecutive_failures >= self.max_consecutive_failures:
-            delay = min(self.failure_delay * self._consecutive_failures, self.backoff_max)
-            log.warning("%d tracks failed in a row; waiting %.1fs", self._consecutive_failures, delay)
+        playlist_size = len(self.queue.autoplay_playlist)
+        threshold = max(3, playlist_size) if not self.queue.has_user_tracks else 3
+        if self._consecutive_failures >= threshold:
+            delay = self.failure_backoff
+            log.warning("%d tracks failed in a row; waiting %.0fs before trying again", self._consecutive_failures, delay)
+            self.state = "backoff"
             await self._wait(delay)
         elif self.queue.peek_source() is None:
             await self._wait(self.failure_delay)
@@ -186,8 +220,6 @@ class MusicPlayer:
                     return True
             except Exception:
                 pass
-            # Disconnected: discord.py tries to reconnect internally for a while.
-            # Give it a moment before forcing a fresh connection.
             log.warning("Voice client reports disconnected")
             if self.current is not None:
                 self._interrupted = True
@@ -226,24 +258,26 @@ class MusicPlayer:
 
     async def _play_track(self, track: Track) -> bool:
         try:
-            if track.source_type == "local":
-                source = self._source_builder(track.source, "local", ffmpeg_path=self.config.ffmpeg_path)
-            else:
-                resolved = await self._web_resolver(track.webpage_url or track.source)
-                if resolved.title and (not track.title or track.title == track.source):
-                    track.title = resolved.title
-                if resolved.duration and not track.duration:
-                    track.duration = resolved.duration
-                source = self._source_builder(
-                    resolved.stream_url,
-                    "web",
-                    ffmpeg_path=self.config.ffmpeg_path,
-                    http_headers=resolved.http_headers,
-                )
+            resolved = await self._web_resolver(track.webpage_url or track.source)
+            if getattr(resolved, "is_live", False):
+                raise AudioResolveError("live streams are not supported for auto-play/queue playback")
+            if resolved.title:
+                track.title = resolved.title
+            if resolved.duration:
+                track.duration = resolved.duration
+            if resolved.webpage_url:
+                track.webpage_url = resolved.webpage_url
+            source = self._source_builder(
+                resolved.stream_url,
+                "web",
+                ffmpeg_path=self.config.ffmpeg_path,
+                http_headers=resolved.http_headers,
+            )
+            self._reset_track_flags()
             self.voice.play(source, after=self._make_after(track))
         except asyncio.CancelledError:
             raise
-        except (AudioResolveError, FileNotFoundError) as exc:
+        except AudioResolveError as exc:
             await self._record_failure(track, str(exc))
             return False
         except Exception as exc:
@@ -252,14 +286,20 @@ class MusicPlayer:
 
         self.current = track
         self._interrupted = False
+        self._started_at = time.monotonic()
         self.state = "playing"
-        log.info("Now playing: %s [%s]", track.title, "auto-play" if track.is_autoplay else "requested")
+        log.info(
+            "Now playing: %s [%s] (resolved via yt-dlp)",
+            track.title,
+            "auto-play" if track.is_autoplay else "requested",
+        )
         return True
 
     def _make_after(self, track: Track) -> Callable[[Optional[Exception]], None]:
         def _after(error: Optional[Exception]) -> None:
             if error is not None:
                 log.warning("Playback error for %r: %s", track.title, error)
+                self._after_error = str(error)
             loop = self._loop
             if loop is not None and not loop.is_closed():
                 loop.call_soon_threadsafe(self._signal)
@@ -276,16 +316,59 @@ class MusicPlayer:
             except Exception:
                 log.debug("Notifier failed", exc_info=True)
 
-    def _maybe_rescan(self) -> None:
+    # ------------------------------------------------------------------ playlist file
+    def _mtime(self) -> Optional[float]:
+        try:
+            return self.config.autoplay_playlist_file.stat().st_mtime
+        except OSError:
+            return None
+
+    def reload_playlist(self) -> int:
+        """Reload the auto-play playlist file now. Returns the number of entries."""
+        entries = load_playlist_file(self.config.autoplay_playlist_file)
+        self._playlist_mtime = self._mtime()
+        if entries != self.queue.autoplay_playlist.entries:
+            log.info(
+                "Auto-play playlist reloaded: %d -> %d entries",
+                len(self.queue.autoplay_playlist),
+                len(entries),
+            )
+            self.queue.autoplay_playlist.set_entries(entries)
+        self._signal()
+        return len(entries)
+
+    def _maybe_reload_playlist(self) -> None:
         now = time.monotonic()
-        if now - self._last_scan < self.rescan_interval:
+        if now - self._last_reload_check < self.reload_interval:
             return
-        self._last_scan = now
-        found = scan_music_dir(self.config.music_dir)
-        current = {t.source for t in self.queue.local.tracks}
-        if {t.source for t in found} != current:
-            log.info("Local music library changed: %d -> %d tracks", len(current), len(found))
-            self.queue.local.set_tracks(found)
+        self._last_reload_check = now
+        if self._mtime() != self._playlist_mtime:
+            self.reload_playlist()
+
+    def playlist_entries(self) -> List[str]:
+        return self.queue.autoplay_playlist.entries
+
+    async def playlist_add(self, entry: str) -> tuple[str, int]:
+        """Validate an online entry, append it to the playlist file, and reload."""
+        entry = " ".join((entry or "").split())
+        if not entry:
+            raise PlayerError("Please provide a link or search.")
+        if entry.startswith("#"):
+            raise PlayerError("Entries cannot start with '#'.")
+        try:
+            resolved = await self._web_resolver(entry)
+        except AudioResolveError as exc:
+            raise PlayerError(str(exc)) from exc
+        if getattr(resolved, "is_live", False):
+            raise PlayerError("That looks like a live stream. Live streams never end, so they can't be added to the 24/7 playlist.")
+        if entry in self.playlist_entries():
+            raise PlayerError("That entry is already in the playlist.")
+        try:
+            cleaned = append_playlist_entry(self.config.autoplay_playlist_file, entry)
+        except OSError as exc:
+            raise PlayerError(f"Could not write the playlist file: {exc}") from exc
+        count = self.reload_playlist()
+        return (resolved.title or cleaned), count
 
     # ------------------------------------------------------------------ waiting
     def _signal(self) -> None:
@@ -293,7 +376,6 @@ class MusicPlayer:
             self._wake.set()
 
     def wake(self) -> None:
-        """Wake the loop from another thread or coroutine."""
         loop = self._loop
         if loop is None:
             return
@@ -316,35 +398,29 @@ class MusicPlayer:
 
     # ------------------------------------------------------------------ controls
     async def enqueue(self, query: str, *, requested_by: Optional[str] = None) -> tuple[Track, int]:
-        """Queue a local file name, web link, or search. Raises on bad input."""
+        """Queue an online link or search. Raises PlayerError on bad input."""
         query = (query or "").strip()
         if not query:
-            raise PlayerError("Please provide a song name, local file name, or link.")
-
-        local = find_local_track(self.config.music_dir, query)
-        if local is not None:
-            local.requested_by = requested_by
-            track = local
-        else:
-            try:
-                track = await audio.resolve_track(
-                    query,
-                    requested_by=requested_by,
-                    ydl_factory=getattr(self, "_ydl_factory", None),
-                )
-            except AudioResolveError as exc:
-                raise PlayerError(str(exc)) from exc
+            raise PlayerError("Please provide a link or a search.")
+        try:
+            track = await audio.resolve_track(
+                query,
+                requested_by=requested_by,
+                ydl_factory=getattr(self, "_ydl_factory", None),
+            )
+        except AudioResolveError as exc:
+            raise PlayerError(str(exc)) from exc
         position = self.queue.enqueue(track)
         self._signal()
         return track, position
 
     def skip(self) -> Optional[Track]:
-        """Stop the current track; the loop advances to the next one."""
         vc = self.voice
         if self.current is None or vc is None or not self._is_active(vc):
             return None
         skipped = self.current
         self.paused = False
+        self._skipped = True
         vc.stop()
         self._signal()
         return skipped
@@ -394,7 +470,7 @@ class MusicPlayer:
             "autoplay": self.queue.autoplay,
             "paused": self.paused,
             "queued": len(self.queue),
-            "local_tracks": len(self.queue.local),
+            "playlist_entries": len(self.queue.autoplay_playlist),
             "tracks_played": self.tracks_played,
             "tracks_failed": self.tracks_failed,
         }

@@ -6,7 +6,6 @@ import asyncio
 import logging
 import shlex
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Any, Callable, Dict, Optional
 from urllib.parse import urlparse
 
@@ -42,6 +41,7 @@ class ResolvedAudio:
     duration: Optional[float] = None
     webpage_url: Optional[str] = None
     http_headers: Optional[Dict[str, str]] = None
+    is_live: bool = False
 
 
 def is_url(value: str) -> bool:
@@ -112,6 +112,7 @@ def _to_resolved(info: Dict[str, Any], fallback_title: str) -> ResolvedAudio:
         duration=duration,
         webpage_url=info.get("webpage_url") or info.get("original_url"),
         http_headers=dict(headers) if isinstance(headers, dict) else None,
+        is_live=bool(info.get("is_live")) or info.get("live_status") in ("is_live", "is_upcoming"),
     )
 
 
@@ -175,10 +176,8 @@ def build_ffmpeg_source(
     ffmpeg_path: str = "ffmpeg",
     http_headers: Optional[Dict[str, str]] = None,
 ) -> Any:
-    """Create a discord.FFmpegPCMAudio for a local file or web stream URL."""
+    """Create a discord.FFmpegPCMAudio for a stream URL or file path."""
     import discord
 
-    if source_type == "local" and not Path(source).is_file():
-        raise FileNotFoundError(source)
     opts = ffmpeg_options(source_type, ffmpeg_path=ffmpeg_path, http_headers=http_headers)
     return discord.FFmpegPCMAudio(source, **opts)

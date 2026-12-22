@@ -1,0 +1,14 @@
+# Musically 24/7 online auto-play playlist
+# One song per line: a YouTube URL, a SoundCloud URL, or a search query.
+# Blank lines and lines starting with # are ignored.
+# The bot reloads this file automatically (about every 60 seconds) after edits,
+# and /playlist_add appends to it. Use songs with a fixed length, not live streams.
+#
+# Examples:
+#   https://www.youtube.com/watch?v=VIDEO_ID
+#   https://soundcloud.com/artist/track-name
+#   peaceful ambient piano instrumental
+
+# Verified on Dec 22, 2026: resolved with yt-dlp and decoded with FFmpeg; fixed length, not a live stream.
+https://soundcloud.com/forss/flickermood
+https://soundcloud.com/ambientmusic-royaltyfree/ambient-piano-background-music

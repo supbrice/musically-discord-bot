@@ -1,113 +1,118 @@
 import random
 from collections import Counter
 
+import pytest
+
 from bot.models import Track
-from bot.playlist import LocalPlaylist, MusicQueue, find_local_track, scan_music_dir
-
-
-def make_files(d, names):
-    for n in names:
-        p = d / n
-        p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_bytes(b"")
-
-
-def local(name):
-    return Track(title=name, source=f"/music/{name}.mp3", source_type="local")
+from bot.playlist import (
+    MusicQueue,
+    OnlinePlaylist,
+    append_playlist_entry,
+    load_playlist_file,
+    parse_playlist_text,
+)
 
 
 def user(name):
     return Track(title=name, source=f"https://example.com/{name}", source_type="web", requested_by="bryz")
 
 
-def test_scan_filters_extensions_and_hidden(tmp_path):
-    make_files(tmp_path, ["b.MP3", "a.wav", "c.ogg", "d.flac", "e.m4a", "f.opus", "notes.txt", "cover.jpg", ".hidden.mp3"])
-    make_files(tmp_path, ["sub/g.mp3"])
-    tracks = scan_music_dir(tmp_path)
-    titles = [t.title for t in tracks]
-    assert titles == ["a", "b", "c", "d", "e", "f", "g"]
-    assert all(t.source_type == "local" for t in tracks)
+def test_parse_ignores_blanks_and_comments():
+    text = "# header\n\nhttps://soundcloud.com/a/b\n   \n  # indented comment\n  lofi piano  \nhttps://youtu.be/x\n"
+    assert parse_playlist_text(text) == ["https://soundcloud.com/a/b", "lofi piano", "https://youtu.be/x"]
 
 
-def test_scan_missing_dir(tmp_path):
-    assert scan_music_dir(tmp_path / "nope") == []
+def test_load_file_and_missing(tmp_path):
+    p = tmp_path / "playlist.txt"
+    p.write_text("# c\nhttps://soundcloud.com/a/b\n", encoding="utf-8")
+    assert load_playlist_file(p) == ["https://soundcloud.com/a/b"]
+    assert load_playlist_file(tmp_path / "missing.txt") == []
 
 
-def test_find_local_track(tmp_path):
-    make_files(tmp_path, ["Song One.mp3"])
-    assert find_local_track(tmp_path, "song one").title == "Song One"
-    assert find_local_track(tmp_path, "SONG ONE.MP3").title == "Song One"
-    assert find_local_track(tmp_path, "missing") is None
+def test_append_entry(tmp_path):
+    p = tmp_path / "playlist.txt"
+    p.write_text("# c\nhttps://a.example/1", encoding="utf-8")  # no trailing newline
+    assert append_playlist_entry(p, "  new   song ") == "new song"
+    assert load_playlist_file(p) == ["https://a.example/1", "new song"]
+    with pytest.raises(ValueError):
+        append_playlist_entry(p, "   ")
+    with pytest.raises(ValueError):
+        append_playlist_entry(p, "# nope")
+    append_playlist_entry(tmp_path / "new.txt", "x")
+    assert load_playlist_file(tmp_path / "new.txt") == ["x"]
 
 
 def test_shuffle_bag_plays_each_once_per_cycle_and_loops():
-    tracks = [local(x) for x in "abcde"]
-    pl = LocalPlaylist(tracks, shuffle=True, rng=random.Random(1))
+    entries = [f"song-{x}" for x in "abcde"]
+    pl = OnlinePlaylist(entries, shuffle=True, rng=random.Random(1))
     played = [pl.next_track().source for _ in range(20)]
     for i in range(0, 20, 5):
-        assert Counter(played[i : i + 5]) == Counter(t.source for t in tracks)
+        assert Counter(played[i : i + 5]) == Counter(entries)
     for i in range(1, 20):
-        assert played[i] != played[i - 1], "no immediate repeat across cycle boundary"
+        assert played[i] != played[i - 1]
     assert pl.cycles == 4
 
 
-def test_shuffle_actually_varies_order():
-    tracks = [local(x) for x in "abcdefgh"]
-    orders = set()
-    for seed in range(5):
-        pl = LocalPlaylist(tracks, shuffle=True, rng=random.Random(seed))
-        orders.add(tuple(pl.next_track().source for _ in range(8)))
-    assert len(orders) > 1
+def test_autoplay_tracks_are_web_and_marked_autoplay():
+    t = OnlinePlaylist(["https://soundcloud.com/a/b"], shuffle=False).next_track()
+    assert t.source_type == "web" and t.is_autoplay and t.webpage_url == "https://soundcloud.com/a/b"
+    s = OnlinePlaylist(["ambient piano"], shuffle=False).next_track()
+    assert s.webpage_url is None and s.source == "ambient piano"
 
 
 def test_sequential_loop_when_shuffle_off():
-    pl = LocalPlaylist([local(x) for x in "abc"], shuffle=False)
-    assert [pl.next_track().title for _ in range(7)] == ["a", "b", "c", "a", "b", "c", "a"]
+    pl = OnlinePlaylist(list("abc"), shuffle=False)
+    assert [pl.next_track().source for _ in range(7)] == ["a", "b", "c", "a", "b", "c", "a"]
 
 
-def test_single_track_and_empty_playlist():
-    pl = LocalPlaylist([local("only")])
-    assert [pl.next_track().title for _ in range(3)] == ["only"] * 3
-    assert LocalPlaylist([]).next_track() is None
+def test_single_entry_and_empty_playlist():
+    pl = OnlinePlaylist(["only"])
+    assert [pl.next_track().source for _ in range(3)] == ["only"] * 3
+    assert OnlinePlaylist([]).next_track() is None
 
 
-def test_user_queue_before_local_fallback():
-    q = MusicQueue(LocalPlaylist([local("x"), local("y")], shuffle=False))
+def test_reload_drops_removed_entries():
+    pl = OnlinePlaylist(["a", "b", "c"], shuffle=False)
+    assert pl.next_track().source == "a"
+    pl.set_entries(["a", "c"])
+    assert [pl.next_track().source for _ in range(2)] == ["a", "c"]
+
+
+def test_user_queue_before_autoplay_fallback():
+    q = MusicQueue(OnlinePlaylist(["x", "y"], shuffle=False))
     q.enqueue(user("u1"))
     q.enqueue(user("u2"))
     assert q.next_track().title == "u1"
-    q.enqueue(user("u3"))  # arrives while u1 playing; still ahead of local
+    q.enqueue(user("u3"))
     assert q.next_track().title == "u2"
     assert q.next_track().title == "u3"
-    first_local = q.next_track()
-    assert first_local.source_type == "local" and first_local.is_autoplay
-    assert q.next_track().source_type == "local"
+    first_auto = q.next_track()
+    assert first_auto.source == "x" and first_auto.is_autoplay
+    assert q.next_track().source == "y"
 
 
-def test_autoplay_snapshot_does_not_consume():
-    q = MusicQueue(LocalPlaylist([local("x")], shuffle=False))
-    t = user("u1")
-    assert q.enqueue(t) == 1
+def test_snapshot_does_not_consume():
+    q = MusicQueue(OnlinePlaylist(["x"], shuffle=False))
+    assert q.enqueue(user("u1")) == 1
     snap = q.snapshot()
     snap.clear()
     assert len(q) == 1
-    assert q.queue_titles() if hasattr(q, "queue_titles") else True
 
 
 def test_autoplay_off_and_empty_fallback():
-    q = MusicQueue(LocalPlaylist([local("x")]), autoplay=False)
+    q = MusicQueue(OnlinePlaylist(["x"]), autoplay=False)
     assert q.next_track() is None
     q.enqueue(user("u1"))
     assert q.next_track().title == "u1"
     assert q.next_track() is None
 
-    empty = MusicQueue(LocalPlaylist([]))
+    empty = MusicQueue(OnlinePlaylist([]))
     assert empty.next_track() is None
     assert empty.peek_source() is None
 
 
 def test_enqueue_front_replays_interrupted():
-    q = MusicQueue(LocalPlaylist([], shuffle=False))
+    q = MusicQueue(OnlinePlaylist([], shuffle=False))
     q.enqueue(user("u2"))
     q.enqueue_front(user("u1"))
     assert [t.title for t in q.snapshot()] == ["u1", "u2"]
