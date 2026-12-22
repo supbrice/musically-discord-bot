@@ -12,6 +12,7 @@ from discord import app_commands
 from discord.ext import commands
 
 from .config import Config, ConfigError, load_config
+from .lyrics import LyricsError, chunk_lyrics, clean_title, fetch_lyrics
 from .models import Track
 from .player import MusicPlayer, PlayerError
 from .playlist import MusicQueue, OnlinePlaylist, load_playlist_file
@@ -280,6 +281,51 @@ class MusicBot(commands.Bot):
             if len(entries) > 25:
                 lines.append(f"…and {len(entries) - 25} more")
             await interaction.response.send_message("\n".join(lines))
+
+        @self.tree.command(name="playlist_remove", description="Remove a song from the 24/7 auto-play playlist")
+        @app_commands.describe(target="Entry number from /playlist_list, or part of the link or title")
+        async def playlist_remove(interaction: discord.Interaction, target: str) -> None:
+            try:
+                removed, number, remaining = bot.player.playlist_remove(target)
+            except PlayerError as exc:
+                await interaction.response.send_message(f"\u274c {exc}", ephemeral=True)
+                return
+            await interaction.response.send_message(
+                f"\U0001f5d1\ufe0f Removed #{number} **{discord.utils.escape_markdown(removed)}** from the 24/7 playlist ({remaining} entries left)."
+            )
+
+        @self.tree.command(name="lyrics", description="Show lyrics for the current song or a song you name")
+        @app_commands.describe(song="Song name (optional; defaults to the song playing now)")
+        async def lyrics(interaction: discord.Interaction, song: Optional[str] = None) -> None:
+            title = " ".join((song or "").split())
+            if not title:
+                current = bot.player.now_playing()
+                if current is None:
+                    await interaction.response.send_message(
+                        "Nothing is playing right now. Use /lyrics song:<name> to search for lyrics.", ephemeral=True
+                    )
+                    return
+                title = current.title
+            query = clean_title(title) or title
+            await interaction.response.defer(thinking=True)
+            try:
+                text = await fetch_lyrics(query)
+            except LyricsError as exc:
+                log.warning("Lyrics lookup failed for %r: %s", query, exc)
+                await interaction.followup.send("\u26a0\ufe0f The lyrics service could not be reached right now. Please try again later.")
+                return
+            except Exception:
+                log.exception("Unexpected lyrics lookup error for %r", query)
+                await interaction.followup.send("\u26a0\ufe0f The lyrics service could not be reached right now. Please try again later.")
+                return
+            if not text:
+                await interaction.followup.send(f"No lyrics found for **{discord.utils.escape_markdown(query)}**.")
+                return
+            chunks = chunk_lyrics(f"\U0001f4dc Lyrics: {query}\n\n{text}")
+            for chunk in chunks[:5]:
+                await interaction.followup.send(chunk, allowed_mentions=discord.AllowedMentions.none())
+            if len(chunks) > 5:
+                await interaction.followup.send("(Lyrics truncated.)")
 
         @self.tree.error
         async def on_app_command_error(interaction: discord.Interaction, error: app_commands.AppCommandError) -> None:

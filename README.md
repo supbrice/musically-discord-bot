@@ -27,7 +27,7 @@ bot/models.py ── Track dataclass
 | `bot/playlist.py` | Reads `playlist.txt` (one entry per line; blank lines and `#` comments ignored) and appends new entries. `OnlinePlaylist` loops through the entries, using a shuffle bag so every entry plays once per cycle. `MusicQueue` serves user-queued tracks before auto-play. |
 | `bot/audio.py` | Resolves links and searches with yt-dlp in a worker thread, and detects live streams. Failed links raise a clean error. Builds `FFmpegPCMAudio` with reconnect options and HTTP headers for web streams. |
 | `bot/player.py` | The 24/7 loop: joins the configured voice channel, reconnects with backoff, resolves each track right before playback, skips failed or live entries, backs off when entries keep failing, reloads the playlist file about every 60 s, and provides the playback controls. |
-| `bot/main.py` | discord.py entry point, 13 slash commands, optional server-scoped command sync, and clean shutdown. |
+| `bot/main.py` | discord.py entry point, 15 slash commands, optional server-scoped command sync, and clean shutdown. |
 
 **Playback order:** requested songs (first in, first out) → online auto-play playlist → idle wait if both are empty or auto-play is off.
 A requested song waits for the current track to finish. It does not interrupt it, but `/skip` moves on right away.
@@ -50,6 +50,8 @@ A requested song waits for the current track to finish. It does not interrupt it
 | `/stop` | Stops the current song, clears requested songs, and turns auto-play off. Musically stays in the voice channel. `/play` still plays a requested song afterwards. |
 | `/playlist_add <url_or_query>` | Checks the song with yt-dlp, appends it to `playlist.txt`, and reloads the playlist. Rejects live streams and duplicates. |
 | `/playlist_list` | Shows the 24/7 auto-play playlist entries. |
+| `/playlist_remove <target>` | Removes one entry from `playlist.txt` by its number from `/playlist_list` or by a case-insensitive part of the entry. Keeps comments and other lines, reloads right away, and replies with what was removed. If the text matches more than one entry, it asks for the number instead. |
+| `/lyrics [song]` | Shows lyrics from the free LRCLIB API (no API key). Without `song`, it uses the song playing now. Cleans noisy YouTube title text such as `(Official Video)` or `\| Artist`, and splits long lyrics into Discord-safe messages. |
 
 ## Automatic Now Playing messages
 
@@ -203,3 +205,12 @@ The cause was the voice encryption library. `davey` 0.2.x changed how DAVE encry
 - Skip notices now go to `MUSIC_TEXT_CHANNEL_ID` or the voice channel chat: "⚠️ Couldn't stream **<title>** (skipped)."
 - Lab result for `uOP4s8fOEm0` with the `tv_simply` client: 12 of 12 ten-second decodes succeeded with no 403, and a full decode of the 520 s video completed (519.9 s decoded). Through the bot's own resolver, 3 of 3 ten-second decodes succeeded. This is lab decoding only; playback of this link inside Discord after the fix is unverified.
 - 84 unit tests pass.
+
+**YouTube "Sign in to confirm you're not a bot" (Dec 22, 2026, about 12:49 PM CT)**
+- After the 403 fix was deployed (bot restarted 12:47 PM CT), YouTube began refusing yt-dlp requests from this machine with "Sign in to confirm you're not a bot". At about 12:50 PM CT every tested client (`tv_simply`, `tv`, `web_embedded`, `android`, `ios`, `mweb`, `web_safari`, default) failed to resolve `uOP4s8fOEm0`. SoundCloud still resolved and decoded.
+- The live bot's log shows the same error once for `JzxYp-cAVPc`.
+- This is a YouTube-side block, separate from the 403 issue. The usual workaround is passing YouTube cookies, which was **not** done. So YouTube playback is currently **not reliable** and the `uOP4s8fOEm0` decode check could not be repeated at this time.
+
+**/playlist_remove and /lyrics (Dec 22, 2026)**
+- Added with unit tests (number and substring removal, comments preserved, out-of-range, not found, ambiguous match, title cleanup, mocked LRCLIB responses, not found, service errors, chunking). A live LRCLIB lookup for "Firm Foundation (He Won't) - Maverick City Music" returned lyrics (3,546 characters). Not yet verified: either command used by a real user in Discord.
+

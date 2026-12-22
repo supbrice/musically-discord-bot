@@ -166,3 +166,50 @@ class MusicQueue:
         if self.autoplay and len(self.autoplay_playlist) > 0:
             return "autoplay"
         return None
+
+class PlaylistRemoveError(ValueError):
+    """Target did not match exactly one playlist entry."""
+
+
+def remove_playlist_entry(path: Union[str, Path], target: str) -> tuple[str, int, int]:
+    """Remove one entry from the playlist file by 1-based number or substring.
+
+    Comments, blank lines, and other entries are preserved. Returns
+    (removed_entry, removed_number, remaining_count). Raises PlaylistRemoveError
+    when the target is empty, out of range, not found, or ambiguous.
+    """
+    target = " ".join((target or "").split())
+    if not target:
+        raise PlaylistRemoveError("Please give a playlist number or part of an entry.")
+    p = Path(path)
+    if not p.is_file():
+        raise PlaylistRemoveError("The playlist file does not exist yet.")
+    lines = p.read_text(encoding="utf-8").splitlines(keepends=True)
+    entry_idx = [i for i, raw in enumerate(lines) if raw.strip() and not raw.strip().startswith("#")]
+    entries = [lines[i].strip() for i in entry_idx]
+    if not entries:
+        raise PlaylistRemoveError("The 24/7 playlist is empty.")
+
+    if target.isdigit():
+        number = int(target)
+        if not 1 <= number <= len(entries):
+            raise PlaylistRemoveError(f"There is no entry #{number}. The playlist has {len(entries)} entries.")
+        pos = number - 1
+    else:
+        needle = target.casefold()
+        matches = [i for i, e in enumerate(entries) if needle in e.casefold()]
+        if not matches:
+            raise PlaylistRemoveError(f'No playlist entry matches "{target}".')
+        if len(matches) > 1:
+            nums = ", ".join(f"#{m + 1}" for m in matches[:10])
+            raise PlaylistRemoveError(
+                f'"{target}" matches {len(matches)} entries ({nums}). Please use the entry number from /playlist_list.'
+            )
+        pos = matches[0]
+
+    removed = entries[pos]
+    del lines[entry_idx[pos]]
+    tmp = p.with_name(p.name + ".tmp")
+    tmp.write_text("".join(lines), encoding="utf-8")
+    tmp.replace(p)
+    return removed, pos + 1, len(entries) - 1

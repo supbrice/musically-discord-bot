@@ -11,7 +11,7 @@ from . import audio
 from .audio import AudioResolveError
 from .config import Config
 from .models import Track
-from .playlist import MusicQueue, append_playlist_entry, load_playlist_file
+from .playlist import MusicQueue, PlaylistRemoveError, append_playlist_entry, load_playlist_file, remove_playlist_entry
 
 log = logging.getLogger(__name__)
 
@@ -482,6 +482,18 @@ class MusicPlayer:
             raise PlayerError(f"Could not write the playlist file: {exc}") from exc
         count = self.reload_playlist()
         return (resolved.title or cleaned), count
+
+    def playlist_remove(self, target: str) -> tuple[str, int, int]:
+        """Remove one playlist entry by number or substring and reload immediately."""
+        try:
+            removed, number, remaining = remove_playlist_entry(self.config.autoplay_playlist_file, target)
+        except PlaylistRemoveError as exc:
+            raise PlayerError(str(exc)) from exc
+        except OSError as exc:
+            raise PlayerError(f"Could not update the playlist file: {exc}") from exc
+        self.reload_playlist()
+        log.info("Removed playlist entry #%d: %s (%d remaining)", number, removed, remaining)
+        return removed, number, remaining
 
     # ------------------------------------------------------------------ waiting
     def _signal(self) -> None:
