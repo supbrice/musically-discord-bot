@@ -195,11 +195,16 @@ def test_stream_failing_right_after_start_counts_as_failure(tmp_path):
         p.start()
         assert await wait_for(lambda: c.clients and c.clients[0].played)
         vc = c.clients[0]
-        vc.finish()  # ends immediately, like FFmpeg HTTP 403
+        # ends immediately each time, like FFmpeg HTTP 403: retried 3 times, then skipped
+        for attempt in range(4):
+            assert await wait_for(lambda: len(vc.played) == attempt + 1)
+            assert played_sources(vc)[attempt] == "stream:https://example.com/forbidden"
+            vc.finish()
+            await asyncio.sleep(0.05)
         assert await wait_for(lambda: p.tracks_failed == 1)
-        assert await wait_for(lambda: len(vc.played) == 2)
-        assert played_sources(vc)[1] == "stream:https://sc/a"
-        assert notes and "forbidden" in notes[0]
+        assert await wait_for(lambda: len(vc.played) == 5)
+        assert played_sources(vc)[4] == "stream:https://sc/a"
+        assert notes and "forbidden" in notes[0].lower() and "skipped" in notes[0]
         await p.stop()
     asyncio.run(scenario())
 
@@ -599,5 +604,33 @@ def test_history_is_bounded(tmp_path):
         for _ in range(4):
             await finish_normally(p, vc)
         assert len(p.history_snapshot()) <= 3
+        await p.stop()
+    asyncio.run(scenario())
+
+
+def test_intermittent_stream_failure_recovers_on_retry(tmp_path):
+    async def scenario():
+        notes = []
+
+        async def notify(msg):
+            notes.append(msg)
+
+        p, q, c, pf = make_player(tmp_path, ["https://sc/a"], notify=notify)
+        q.enqueue(user("flaky"))
+        p.start()
+        assert await wait_for(lambda: c.clients and c.clients[0].played)
+        vc = c.clients[0]
+        assert played_sources(vc)[0] == "stream:https://example.com/flaky"
+        vc.finish()  # first attempt dies immediately (403)
+        assert await wait_for(lambda: len(vc.played) == 2)
+        assert played_sources(vc)[1] == "stream:https://example.com/flaky"  # retried same song
+        assert p.now_playing().source == "https://example.com/flaky"
+        await finish_normally(p, vc)  # retry plays normally to the end
+        assert await wait_for(lambda: len(vc.played) == 3)
+        assert played_sources(vc)[2] == "stream:https://sc/a"
+        assert p.tracks_failed == 0
+        assert notes == []
+        # history should not contain duplicates from the retry
+        assert [t.source for t in p.history_snapshot()] == ["https://example.com/flaky", "https://sc/a"]
         await p.stop()
     asyncio.run(scenario())

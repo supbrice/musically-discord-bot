@@ -195,3 +195,11 @@ The cause was the voice encryption library. `davey` 0.2.x changed how DAVE encry
 
 **/next and /previous (Dec 22, 2026)**
 - Added with unit tests for going back one song, stepping back repeatedly, empty history, going back after `/stop` with auto-play off, and bounded history. Not yet verified: `/next` and `/previous` used by a real user in Discord.
+
+**YouTube HTTP 403 fix (Dec 22, 2026)**
+- At 12:36 PM CT a requested YouTube link (`uOP4s8fOEm0`, "Firm Foundation") was announced as Now Playing, then FFmpeg got **HTTP 403 Forbidden** from YouTube about 0.2 s later, and the bot skipped to auto-play.
+- Cause found in lab tests: YouTube intermittently returned 403 for stream URLs from yt-dlp's default clients (VISIONOS, and TVHTML5 when the Node runtime was enabled). The same video succeeded on some attempts and failed on others.
+- Change: yt-dlp now uses the `tv_simply` YouTube client, enables the Node JS runtime, and prefers m4a audio. If a stream still dies within 5 seconds, the bot re-resolves and retries the same song up to 3 times before skipping it.
+- Skip notices now go to `MUSIC_TEXT_CHANNEL_ID` or the voice channel chat: "⚠️ Couldn't stream **<title>** (skipped)."
+- Lab result for `uOP4s8fOEm0` with the `tv_simply` client: 12 of 12 ten-second decodes succeeded with no 403, and a full decode of the 520 s video completed (519.9 s decoded). Through the bot's own resolver, 3 of 3 ten-second decodes succeeded. This is lab decoding only; playback of this link inside Discord after the fix is unverified.
+- 84 unit tests pass.

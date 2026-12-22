@@ -80,19 +80,16 @@ class MusicBot(commands.Bot):
         return vc
 
     async def _notify_text(self, message: str) -> None:
-        if not self.config.music_text_channel_id:
+        """Post a notice (e.g. skipped track) to MUSIC_TEXT_CHANNEL_ID or the voice channel chat."""
+        channel = await self._announce_channel()
+        if channel is None or not isinstance(channel, discord.abc.Messageable):
             return
-        channel = self.get_channel(self.config.music_text_channel_id)
-        if channel is None:
-            try:
-                channel = await self.fetch_channel(self.config.music_text_channel_id)
-            except discord.HTTPException:
-                return
-        if isinstance(channel, discord.abc.Messageable):
-            try:
-                await channel.send(message)
-            except discord.HTTPException:
-                log.debug("Could not send notification", exc_info=True)
+        try:
+            await channel.send(message, allowed_mentions=discord.AllowedMentions.none())
+        except discord.Forbidden:
+            log.warning("Missing permission to post a notice (needs View Channel + Send Messages)")
+        except discord.HTTPException as exc:
+            log.warning("Could not post notice: %s", exc)
 
     async def _announce_channel(self) -> Optional[Any]:
         """MUSIC_TEXT_CHANNEL_ID if set, otherwise the music voice channel's built-in chat."""

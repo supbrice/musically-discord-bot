@@ -18,7 +18,13 @@ WEB_BEFORE_OPTIONS = "-reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5"
 OUTPUT_OPTIONS = "-vn"
 
 YDL_OPTIONS: Dict[str, Any] = {
-    "format": "bestaudio/best",
+    # Prefer m4a (AAC) audio; some YouTube webm/opus URLs intermittently return HTTP 403.
+    "format": "bestaudio[ext=m4a]/bestaudio/best",
+    # Node is installed on the lab box; yt-dlp enables only deno by default.
+    "js_runtimes": {"node": {}},
+    # YouTube: the tv_simply client returned stream URLs that did not 403 in repeated lab tests,
+    # while the default clients (VISIONOS / TVHTML5) intermittently returned HTTP 403.
+    "extractor_args": {"youtube": {"player_client": ["tv_simply"]}},
     "quiet": True,
     "no_warnings": True,
     "noplaylist": True,

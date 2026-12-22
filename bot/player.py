@@ -69,6 +69,8 @@ class MusicPlayer:
         self._hist_pos = -1  # index in _history of the current/last started track
         self._pending_history_pos: Optional[int] = None  # set when replaying from history
         self._suppress_history = False  # set when replaying after a disconnect
+        self.max_stream_retries = 3
+        self._stream_retries = 0
 
         self.idle_timeout = idle_timeout
         self.backoff_initial = backoff_initial
@@ -170,9 +172,21 @@ class MusicPlayer:
             failure = self._end_failure(finished)
             self._reset_track_flags()
             if failure is not None:
+                if self._stream_retries < self.max_stream_retries:
+                    self._stream_retries += 1
+                    log.warning(
+                        "Stream for %r failed (%s); retrying with a fresh resolve (%d/%d)",
+                        finished.title, failure, self._stream_retries, self.max_stream_retries,
+                    )
+                    self.queue.enqueue_front(finished)
+                    self._suppress_history = True
+                    await asyncio.sleep(0.5)
+                    return
+                self._stream_retries = 0
                 await self._record_failure(finished, failure)
                 await self._after_failure()
                 return
+            self._stream_retries = 0
             self.tracks_played += 1
             self._consecutive_failures = 0
 
@@ -411,7 +425,7 @@ class MusicPlayer:
         del self._recent_failures[:-10]
         if self._notify is not None:
             try:
-                await self._notify(f"⚠️ Skipped **{track.title}**: {reason}")
+                await self._notify(f"⚠️ Couldn't stream **{track.title}** (skipped).")
             except Exception:
                 log.debug("Notifier failed", exc_info=True)
 
