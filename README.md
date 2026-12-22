@@ -66,6 +66,7 @@ The message goes to `MUSIC_TEXT_CHANNEL_ID` if that is set. Otherwise it goes to
 ## Music sources
 
 - **YouTube and SoundCloud links, and text searches:** resolved through yt-dlp. YouTube playback in Discord has been intermittent (see Verification Status).
+- **Automatic SoundCloud fallback:** when YouTube fails (for example YouTube's "Sign in to confirm you’re not a bot" check or HTTP 403), the bot looks up the video's public title and channel through YouTube oEmbed and searches SoundCloud for the same song. Candidates must match the song title and, when the artist is known, the artist, and remixes, covers, and other altered versions are skipped, so an unrelated track is not played. DRM-protected SoundCloud tracks are skipped, full-length tracks (60 seconds or longer) are preferred, and a 30-second SoundCloud Go+ preview is used only if no full match is found. If nothing matches, the request fails with a clear error. There is no DRM bypass.
 - **Live streams:** skipped, because they never end and would stop the playlist from advancing.
 - **Spotify and Apple Music track links:** supported by **link matching**. The bot reads the song title and artist from public metadata (Spotify oEmbed/page tags, Apple iTunes Lookup/page tags), then searches SoundCloud and, if needed, YouTube for a matching audio result. It skips live streams and results that fail to load, such as DRM-protected SoundCloud tracks. No audio is taken from Spotify or Apple Music, and there is no DRM bypass. Album, playlist, and artist links are rejected with a message. The match is a search result, so it may occasionally be a different version (for example a music video or cover).
 - **Local audio files:** removed. The bot is online-only.
@@ -214,3 +215,11 @@ The cause was the voice encryption library. `davey` 0.2.x changed how DAVE encry
 **/playlist_remove and /lyrics (Dec 22, 2026)**
 - Added with unit tests (number and substring removal, comments preserved, out-of-range, not found, ambiguous match, title cleanup, mocked LRCLIB responses, not found, service errors, chunking). A live LRCLIB lookup for "Firm Foundation (He Won't) - Maverick City Music" returned lyrics (3,546 characters). Not yet verified: either command used by a real user in Discord.
 
+**Automatic SoundCloud fallback (Dec 22, 2026)**
+- 116 unit tests pass, including the mocked SoundCloud fallback tests in `tests/test_soundcloud_fallback.py`.
+- Live resolution check from this cloud host (YouTube returned the bot-check error for all 4 links):
+  - `uOP4s8fOEm0` (Firm Foundation): SoundCloud fallback returned a 30-second preview, "Firm Foundation (He Won’t)" by Cody Carnes (30.0 s). FFmpeg decoded 5 seconds.
+  - `lnHfNb0UNf4` (For My Good): no non-DRM match by the original artists; the fallback failed with a clean error.
+  - `LpgAy9M2OcY` (Hand of God): no non-DRM match by the original artists; the fallback failed with a clean error.
+  - `JzxYp-cAVPc` (I Know A Name): SoundCloud fallback returned a 30-second preview, "I Know A Name" by Elevation Worship (30.0 s). FFmpeg decoded 5 seconds.
+- The full-length SoundCloud uploads by the original artists for these songs were DRM-protected, so no full-length fallback was available from this host.
