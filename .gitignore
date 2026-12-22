@@ -9,3 +9,6 @@ __pycache__/
 # Runtime logs
 bot.log
 *.log
+
+# Previous run logs
+bot.log.*

@@ -126,7 +126,14 @@ The unit tests cover:
 - During that run, one YouTube request failed with **HTTP 403 Forbidden** from YouTube's media server. A later YouTube request started streaming without a 403.
 
 **Online-only version**
-- See the latest live-run notes below. Anything not listed there is unverified.
+- Unit tests pass (`.venv/bin/python -m pytest -v`).
+- Live run on Dec 22, 2026 in the private test server, from `bot.log`:
+  - 12:22:31 CT: loaded 2 auto-play entries from `playlist.txt`.
+  - 12:22:31 CT: "Synced 10 slash commands to guild".
+  - 12:22:34 CT: logged in as Musically, "Voice connection complete", and connected to the configured voice channel.
+  - 12:22:36 CT: "Now playing: Ambient Piano (Background Music) [auto-play] (resolved via yt-dlp)". FFmpeg streamed from SoundCloud.
+  - 12:23:46 CT: FFmpeg finished that track with return code 0. At 12:23:49 CT the next entry, "Flickermood", started (resolved via yt-dlp).
+  - No errors or warnings in the log.
 
 **Unverified**
 - Whether listeners actually hear the audio. Playback is confirmed only by logs.
